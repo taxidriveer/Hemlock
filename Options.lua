@@ -1,99 +1,122 @@
-﻿if (select(2, UnitClass("player"))) ~= "ROGUE" then return end
-local addOnName = ...
+if (select(2, UnitClass("player"))) ~= "ROGUE" then return end
 
--- main frame
-frame = CreateFrame("Frame","HemlockOptions")
-frame.name = addOnName
-InterfaceOptions_AddCategory(frame)
-frame:Hide()
+-- The options page, made with the game's own settings controls.
+local _, ns = ...
+local category
 
-frame:SetScript("OnShow", function(frame)
-	local options = {}
-	local title = frame:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
-	title:SetPoint("TOPLEFT", 16, -16)
-	title:SetText(addOnName)
+local order = {
+	"buyConfirmation",
+	"countOldRanks",
+	"detailedMode",
+	"chatMessages",
+	"alternativeWoundPoisonIcon",
+	"alternativeCripplingPoisonIcon",
+}
 
-	local description = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-	description:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
-	description:SetText("Minimalistic addon to automate poison buying and creation")
+-- The options that choose between two icons: [option] = { icon when off, icon when on }
+local iconChoices = {}
+for itemID, alternative in pairs(ns.alternativeIcons) do
+	iconChoices[alternative.option] = { C_Item.GetItemIconByID(itemID), alternative.icon }
+end
 
-	local function newCheckbox(name, label, description, onClick)
-		local check = CreateFrame("CheckButton", "HemlockCheckBox" .. name, frame, "InterfaceOptionsCheckButtonTemplate")
-		check:SetScript("OnClick", function(self)
-			local tick = self:GetChecked()
-			onClick(self, tick and true or false)
-			if tick then
-				PlaySound(856)
-			else
-				PlaySound(857)
-			end
+local function Variable(option)
+	return "HEMLOCK_" .. option
+end
+
+--[[*** Icon choice row ***
+	Both icons side by side, the one in use is lit. The template is in Options.xml
+]]--
+HemlockIconChoiceMixin = {}
+
+local ICON_SIZE, ICON_GAP = 28, 10
+
+function HemlockIconChoiceMixin:OnLoad()
+	SettingsListElementMixin.OnLoad(self)
+	self.buttons = {}
+	for i = 1, 2 do
+		local button = CreateFrame("Button", nil, self)
+		button:SetSize(ICON_SIZE, ICON_SIZE)
+		-- Lined up with the checkboxes of the other options
+		button:SetPoint("LEFT", self, "CENTER", -78 + (i - 1) * (ICON_SIZE + ICON_GAP), 0)
+		button.icon = button:CreateTexture(nil, "ARTWORK")
+		button.icon:SetAllPoints()
+		button.selected = button:CreateTexture(nil, "OVERLAY")
+		button.selected:SetAllPoints()
+		button.selected:SetTexture("Interface\\Buttons\\CheckButtonHilight")
+		button.selected:SetBlendMode("ADD")
+		button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+		button:SetScript("OnClick", function()
+			PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+			self.data.setting:SetValue(i == 2)
 		end)
-		check.label = _G[check:GetName() .. "Text"]
-		check.label:SetText(label)
-		check.tooltipText = label
-		check.tooltipRequirement = description
-		return check
+		self.buttons[i] = button
 	end
+end
 
-	smartPoisonCount = newCheckbox(
-		"SmartPoisonCount",
-		Hemlock:L("option_smartPoisonCount"),
-		Hemlock:L("option_smartPoisonCount_desc"),
-		function(self, value) Hemlock.db.profile.options.smartPoisonCount = value; Hemlock:InitFrames() end)
-	smartPoisonCount:SetChecked(Hemlock.db.profile.options.smartPoisonCount)
-	smartPoisonCount:SetPoint("TOPLEFT", description, "BOTTOMLEFT", -2, -16)
-	
-	chatMessages = newCheckbox(
-		"ChatMessages",
-		Hemlock:L("option_chatMessages"),
-		Hemlock:L("option_chatMessages_desc"),
-		function(self, value) Hemlock.db.profile.options.chatMessages = value end)
-	chatMessages:SetChecked(Hemlock.db.profile.options.chatMessages)
-	chatMessages:SetPoint("TOPLEFT", smartPoisonCount, "BOTTOMLEFT", 0, -8)
-	
-	alternativeWoundPoisonIcon = newCheckbox(
-		"AlternativeWoundPoisonIcon",
-		Hemlock:L("option_alternativeWoundPoisonIcon"),
-		Hemlock:L("option_alternativeWoundPoisonIcon_desc"),
-		function(self, value) Hemlock.db.profile.options.alternativeWoundPoisonIcon = value; Hemlock:InitFrames() end)
-	alternativeWoundPoisonIcon:SetChecked(Hemlock.db.profile.options.alternativeWoundPoisonIcon)
-	alternativeWoundPoisonIcon:SetPoint("TOPLEFT", chatMessages, "BOTTOMLEFT", 0, -8)
-	
-	alternativeCripplingPoisonIcon = newCheckbox(
-		"AlternativeCripplingPoisonIcon",
-		Hemlock:L("option_alternativeCripplingPoisonIcon"),
-		Hemlock:L("option_alternativeCripplingPoisonIcon_desc"),
-		function(self, value) Hemlock.db.profile.options.alternativeCripplingPoisonIcon = value; Hemlock:InitFrames() end)
-	alternativeCripplingPoisonIcon:SetChecked(Hemlock.db.profile.options.alternativeCripplingPoisonIcon)
-	alternativeCripplingPoisonIcon:SetPoint("TOPLEFT", alternativeWoundPoisonIcon, "BOTTOMLEFT", 0, -8)
-	
-	buyConfirmation = newCheckbox(
-		"BuyConfirmation",
-		Hemlock:L("option_buyConfirmation"),
-		Hemlock:L("option_buyConfirmation_desc"),
-		function(self, value) Hemlock.db.profile.options.buyConfirmation = value; Hemlock:InitFrames() end)
-	buyConfirmation:SetChecked(Hemlock.db.profile.options.buyConfirmation)
-	buyConfirmation:SetPoint("TOPLEFT", alternativeCripplingPoisonIcon, "BOTTOMLEFT", 0, -8)
-	
-	ignoreLowerRankPoisons = newCheckbox(
-		"IgnoreLowerRankPoisons",
-		Hemlock:L("option_ignoreLowerRankPoisons"),
-		Hemlock:L("option_ignoreLowerRankPoisons_desc"),
-		function(self, value) Hemlock.db.profile.options.ignoreLowerRankPoisons = value; Hemlock:InitFrames() end)
-	ignoreLowerRankPoisons:SetChecked(Hemlock.db.profile.options.ignoreLowerRankPoisons)
-	ignoreLowerRankPoisons:SetPoint("TOPLEFT", buyConfirmation, "BOTTOMLEFT", 0, -8)
-	
-	local reset = CreateFrame("Button", "HemlockResetButton", frame, "UIPanelButtonTemplate")
-	reset:SetText(Hemlock:L("option_reset_button"))
-	reset:SetWidth(177)
-	reset:SetHeight(24)
-	reset:SetPoint("TOPLEFT", ignoreLowerRankPoisons, "BOTTOMLEFT", 17, -15)
-	reset:SetScript("OnClick", function()
-		Hemlock:Reset();
-		PlaySound(856);
-	end)
-	reset.tooltipText = Hemlock:L("option_reset_tooltip_title")
-	reset.newbieText = Hemlock:L("option_reset_tooltip_desc")
-	
-	frame:SetScript("OnShow", nil)
-end)
+function HemlockIconChoiceMixin:Init(initializer)
+	SettingsListElementMixin.Init(self, initializer)
+	for i, button in ipairs(self.buttons) do
+		button.icon:SetTexture(self.data.options[i])
+	end
+	-- Also follows the "Defaults" button
+	self.cbrHandles:SetOnValueChangedCallback(self.data.setting:GetVariable(), self.Refresh, self)
+	self:Refresh()
+end
+
+function HemlockIconChoiceMixin:Refresh()
+	local current = self.data.setting:GetValue() and 2 or 1
+	for i, button in ipairs(self.buttons) do
+		button.selected:SetShown(i == current)
+		button.icon:SetDesaturated(i ~= current)
+		button.icon:SetAlpha(i == current and 1 or 0.5)
+	end
+end
+
+-- An icon choice needs two different icons to choose from
+local function IsUseful(option)
+	if not option:find("^alternative") then return true end
+	local icons = iconChoices[option]
+	return icons ~= nil and icons[1] ~= icons[2]
+end
+
+function Hemlock:RegisterSettings()
+	local layout
+	category, layout = Settings.RegisterVerticalLayoutCategory("Hemlock")
+	local options = self.db.options
+
+	for _, option in ipairs(order) do if IsUseful(option) then
+		local default = ns.defaultOptions[option]
+		local setting = Settings.RegisterProxySetting(category, Variable(option), Settings.VarType.Boolean,
+			self:L("option_" .. option), default,
+			function() return options[option] end,
+			function(value)
+				options[option] = value
+				self:UpdatePanel()
+			end)
+		local tooltip = self:L("option_" .. option .. "_desc")
+		if iconChoices[option] then
+			layout:AddInitializer(Settings.CreateControlInitializer("HemlockIconChoiceTemplate", setting, iconChoices[option], tooltip))
+		else
+			Settings.CreateCheckbox(category, setting, tooltip)
+		end
+	end end
+
+	-- Not in the search of the options: its search words would be stored by us instead of by the game, and
+	-- reading them blocks the protected parts of the game's own options that are found together with it
+	local searchable = false
+	layout:AddInitializer(CreateSettingsButtonInitializer(self:L("option_reset_tooltip_title"), self:L("option_reset_button"),
+		function() self:Reset() end, self:L("option_reset_tooltip_desc"), searchable))
+
+	Settings.RegisterAddOnCategory(category)
+end
+
+-- For the popup: also refreshes the options page if it is open
+function Hemlock:SetOption(option, value)
+	self.db.options[option] = value
+	Settings.NotifyUpdate(Variable(option))
+	self:UpdatePanel()
+end
+
+function Hemlock:OpenSettings()
+	Settings.OpenToCategory(category:GetID())
+end

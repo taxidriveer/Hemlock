@@ -1,0 +1,657 @@
+if (select(2, UnitClass("player"))) ~= "ROGUE" then return end
+
+--[[
+	The panel next to the vendor window. It is built from the game's own parts, so on Forever
+	it gets the same metal border, item slots and progress bars as the Character and Skills windows.
+]]--
+local _, ns = ...
+local Compat = ns.Compat
+
+-- The panel grows with the longest name, some languages need more room
+local MIN_WIDTH, MAX_WIDTH = 224, 300
+local NAME_MARGIN = 81	-- everything on a row that is not the name: borders, icon, padding
+local ROW_HEIGHT = 44
+local ROW_GAP = 2
+local INSET_TOP, INSET_BOTTOM = 26, 30
+local INSET_PADDING = 6
+local NOTE_MARGIN = 10	-- above and below the text that replaces the poisons
+local MENU_OFFSET = 14	-- from the right side of a row to just outside of the panel
+local BUTTON_OFFSET = 10	-- the same place, from the button at the bottom
+local COMPACT_OFFSET = 8	-- the same place, for both in the compact mode
+local TITLE_OFFSET = 28	-- the same place, from the title
+local GAP = 8	-- between the vendor window and the panel
+
+-- Compact mode: a column of icons and the button, attached to the vendor window.
+-- From left to right: 2 free, the icon (37), 2 free, the metal border. That one is thinner on Classic
+local COMPACT_BORDER, COMPACT_PADDING = Compat.isModern and 6 or 2, 2
+local COMPACT_WIDTH, COMPACT_ROW_HEIGHT = 41 + COMPACT_BORDER, 37
+local COMPACT_ROW_LEFT = -2	-- the icon is 4 further
+local COMPACT_BUTTON = 26	-- the button, with some room above and below
+local COMPACT_TOP = Compat.isModern and 30 or 24	-- the metal lies just below the title bar of the vendor
+local ICON_BUY = "coin-gold"	-- atlas
+-- The part of the picture that has the hammer, without its frame and the grey shadow below the top
+local HAMMER_LEFT, HAMMER_RIGHT, HAMMER_TOP, HAMMER_BOTTOM = 0.19, 0.81, 0.235, 0.855
+
+-- The border around the compact mode is the game's own. Its pictures leave some room outside of the metal
+local METAL_RIGHT = Compat.isModern and 2 or 1
+local METAL_BOTTOM = Compat.isModern and 7 or 5
+local METAL_CORNER = 26	-- Forever: how much of the corner picture we use, all of it is too large
+local METAL_HIDDEN = 8	-- how far it goes on behind the vendor window
+
+-- Width the game reserves for the Poisons window, and what it keeps free around the windows
+local POISONS_WINDOW_WIDTH = Compat.isModern and 750 or 384
+local SCREEN_MARGIN = 180
+
+-- The slider of the right-click menu
+local MAX_AMOUNT, AMOUNT_STEP = 100, 5
+
+local panel
+local rows = {}
+local compact = false	-- how the panel looks right now, see SetCompact
+
+-- Masque can change the look of the icons. Only used when the player has it, see RegisterMasque
+local masque
+
+function Hemlock:RegisterMasque()
+	local lib = LibStub and LibStub("Masque", true)
+	if not lib then return end
+	masque = lib:Group("Hemlock")
+	masque:RegisterCallback(function() Hemlock:UpdatePanel() end, "Disabled")
+end
+
+--[[*** Stock bar ***]]--
+
+-- The colors of the reputation bars. Red when there is none left, then orange, up to yellow when
+-- only a few are missing. Green is for full
+local function StockColor(percent, stocked)
+	local red, orange, yellow, green = FACTION_BAR_COLORS[1], FACTION_BAR_COLORS[3], FACTION_BAR_COLORS[4], FACTION_BAR_COLORS[5]
+	if stocked then return green.r, green.g, green.b end
+	local from, to, position = red, orange, percent * 2
+	if percent > 0.5 then from, to, position = orange, yellow, percent * 2 - 1 end
+	return from.r + (to.r - from.r) * position, from.g + (to.g - from.g) * position, from.b + (to.b - from.b) * position
+end
+
+local function CreateStockBar(parent)
+	-- Forever's own bar, the one from the Skills and Reputation windows
+	if ColoredProgressBarMixin then
+		local bar = CreateFrame("Frame", nil, parent, "ColoredProgressBarTemplate")
+		function bar:Update(text, percent, stocked)
+			self.Fill:SetVertexColor(StockColor(percent, stocked))
+			self:SetFillPercent(percent)
+			self:SetText(text)
+		end
+		return bar
+	end
+	-- The Classic versions don't have it
+	local holder = CreateFrame("Frame", nil, parent)
+	local bar = CreateFrame("StatusBar", nil, holder)
+	bar:SetPoint("LEFT", 6, 0)
+	bar:SetPoint("RIGHT", -6, 0)
+	bar:SetHeight(13)
+	bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+	bar:SetMinMaxValues(0, 1)
+	local background = bar:CreateTexture(nil, "BACKGROUND")
+	background:SetAllPoints()
+	background:SetColorTexture(0, 0, 0, 0.6)
+	local label = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	label:SetPoint("CENTER")
+	function holder:Update(text, percent, stocked)
+		bar:SetStatusBarColor(StockColor(percent, stocked))
+		bar:SetValue(percent)
+		label:SetText(text)
+	end
+	return holder
+end
+
+--[[*** Rows ***]]--
+
+-- Next to the panel and going down from the top of the frame, where the right-click menu opens too
+-- offset: from the right side of the frame, so that all tooltips line up
+local function AnchorTooltip(frame, offset)
+	GameTooltip:SetOwner(frame, "ANCHOR_NONE")
+	GameTooltip:ClearAllPoints()
+	GameTooltip:SetPoint("TOPLEFT", frame, "TOPRIGHT", offset, 0)
+end
+
+local function ShowTooltip(row)
+	local item = row.item
+	AnchorTooltip(row, compact and COMPACT_OFFSET or MENU_OFFSET)
+	GameTooltip:SetText(Hemlock:GetLabel(item), 1, 1, 1)
+	local wanted = Hemlock:GetRequirement(item)
+	local missing = wanted - Hemlock:GetInventory(item)
+	if wanted == 0 then
+		GameTooltip:AddLine(Hemlock:L("clicktochoose"), nil, nil, nil, true)
+	elseif missing > 0 then
+		GameTooltip:AddLine(Hemlock:L(item.isPoison and "clicktobuy" or "clicktobuy_reagent", missing), nil, nil, nil, true)
+	end
+	GameTooltip:AddLine(Hemlock:L("clicktoset"), nil, nil, nil, true)
+	GameTooltip:Show()
+end
+
+-- The menu reuses its frames, so the slider keeps track of the item it belongs to right now
+local function InitAmountSlider(frame, item)
+	local slider = frame.Amount
+	if not slider.hooked then
+		slider.hooked = true
+		slider:RegisterCallback(MinimalSliderWithSteppersMixin.Event.OnValueChanged, function(_, value)
+			if not slider.item then return end
+			local amount = math.floor(value + 0.5)
+			slider:ShowAmount(amount)
+			if amount ~= Hemlock:GetRequirement(slider.item) then
+				Hemlock:SetRequirement(slider.item, amount)
+			end
+		end, slider)
+		function slider:ShowAmount(amount)
+			self.Label:SetText(Hemlock:L("menu_amount") .. "|cffffd200  " .. amount .. "|r")
+		end
+	end
+	slider.item = nil	-- moving it to the current amount is not a change
+	local amount = Hemlock:GetRequirement(item)
+	slider:Init(amount, 0, MAX_AMOUNT, MAX_AMOUNT / AMOUNT_STEP)
+	slider:ShowAmount(amount)
+	slider.item = item
+end
+
+local function OpenMenu(row)
+	local item = row.item
+	GameTooltip:Hide()
+	local menu = MenuUtil.CreateContextMenu(row, function(_, root)
+		root:CreateTitle(item.name)
+
+		root:CreateTemplate("HemlockAmountTemplate"):AddInitializer(function(frame)
+			InitAmountSlider(frame, item)
+		end)
+
+		if item.isPoison and #item.ranks > 1 then
+			local ranks = root:CreateButton(Hemlock:L("menu_rank"))
+			local function IsPicked(rank) return (Hemlock:GetRank(item) or 0) == rank end
+			local function Pick(rank) Hemlock:SetRank(item, rank > 0 and rank or nil) end
+			ranks:CreateRadio(Hemlock:L("menu_rank_best"), IsPicked, Pick, 0)
+			for _, choice in ipairs(Hemlock:GetRankChoices(item)) do
+				ranks:CreateRadio(choice.text, IsPicked, Pick, choice.rank)
+			end
+		end
+
+		if not item.isPoison then
+			local autoBuy = Hemlock.db.autoBuy
+			root:CreateCheckbox(Hemlock:L("autobuy"),
+				function() return autoBuy[item.name] or false end,
+				function() autoBuy[item.name] = not autoBuy[item.name] end)
+		end
+
+		root:CreateDivider()
+		root:CreateButton(Hemlock:L("dont_include"), function() Hemlock:SetExcluded(item, true) end)
+	end)
+	-- It opens at the mouse, over the bars. Put it next to the panel instead, level with its row
+	if menu then
+		menu:ClearAllPoints()
+		menu:SetPoint("TOPLEFT", row, "TOPRIGHT", compact and COMPACT_OFFSET or MENU_OFFSET, 0)
+	end
+end
+
+local function LayoutRow(row, index)
+	local height = compact and COMPACT_ROW_HEIGHT or ROW_HEIGHT
+	local y = -((compact and COMPACT_PADDING or INSET_PADDING) + (index - 1) * (height + ROW_GAP))
+	row:SetHeight(height)
+	row:SetPoint("TOPLEFT", compact and COMPACT_ROW_LEFT or 4, y)
+	row:SetPoint("TOPRIGHT", compact and -(COMPACT_BORDER + COMPACT_ROW_LEFT) or -4, y)
+	row.name:SetShown(not compact)
+	row.bar:SetShown(not compact)
+	row.count:SetShown(compact)
+	-- The compact mode lights up the icon instead of the whole row
+	row.hover:SetAlpha(compact and 0 or 1)
+	row.slot:UnlockHighlight()
+end
+
+local function CreateRow(parent)
+	local row = CreateFrame("Button", nil, parent)
+	row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+
+	local hover = row:CreateTexture(nil, "HIGHLIGHT")
+	hover:SetAllPoints()
+	-- Barely visible white, like the rows of the Skills and Reputation windows
+	hover:SetColorTexture(1, 1, 1, 0.1)
+	row.hover = hover
+
+	-- Same slot and button as the vendor's own items. The row handles the mouse
+	local slot = CreateFrame("ItemButton", nil, row)
+	slot:SetPoint("LEFT", 4, 0)
+	slot:EnableMouse(false)
+	local slotArt = row:CreateTexture(nil, "BACKGROUND")
+	slotArt:SetTexture("Interface\\Buttons\\UI-EmptySlot")
+	slotArt:SetSize(64, 64)
+	slotArt:SetPoint("CENTER", slot, "CENTER", 0, 0)
+	row.slot, row.slotArt = slot, slotArt
+	if masque then masque:AddButton(slot, nil, "Item") end
+
+	local name = row:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+	name:SetPoint("TOPLEFT", 51, -4)
+	name:SetPoint("TOPRIGHT", -6, -4)
+	name:SetHeight(14)
+	name:SetJustifyH("LEFT")
+	name:SetWordWrap(false)
+	row.name = name
+
+	local bar = CreateStockBar(row)
+	bar:SetHeight(29)
+	bar:SetPoint("LEFT", slot, "RIGHT", 4, -8)
+	bar:SetPoint("RIGHT", -2, -8)
+	row.bar = bar
+
+	-- Compact mode: the amounts are on the icon, in the font of the item counts
+	local count = slot:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+	count:SetDrawLayer("OVERLAY", 7)
+	count:SetPoint("BOTTOMRIGHT", -1, 2)
+	row.count = count
+
+	row:SetScript("OnEnter", function(self)
+		if compact then self.slot:LockHighlight() end
+		ShowTooltip(self)
+	end)
+	row:SetScript("OnLeave", function(self)
+		self.slot:UnlockHighlight()
+		GameTooltip:Hide()
+	end)
+	row:SetScript("OnMouseDown", function(self, button)
+		if not self:IsEnabled() then return end
+		self.slot:SetPoint("LEFT", 5, -1)
+		if button == "LeftButton" and self.item.isPoison then Hemlock:PrepareWindow() end
+	end)
+	row:SetScript("OnMouseUp", function(self) self.slot:SetPoint("LEFT", 4, 0) end)
+	row:SetScript("OnClick", function(self, button)
+		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+		-- No amount chosen yet: there is nothing to buy, so let the player choose one
+		if button == "RightButton" or Hemlock:GetRequirement(self.item) == 0 then
+			OpenMenu(self)
+		else
+			Hemlock:Restock(self.item, true)
+		end
+	end)
+	return row
+end
+
+-- The colors of the bars are too dark for a text: as bright as they can be
+local function UpdateCount(count, text, percent, stocked)
+	local r, g, b = StockColor(percent, stocked)
+	local brightest = math.max(r, g, b)
+	count:SetTextColor(r / brightest, g / brightest, b / brightest)
+	count:SetTextScale(1)
+	count:SetText(text)
+	-- "100/100" is wider than the icon
+	local room = 39
+	local width = count:GetUnboundedStringWidth()
+	if width > room then count:SetTextScale(room / width) end
+end
+
+local function UpdateRow(row, item)
+	row.item = item
+	SetItemButtonTexture(row.slot, Hemlock:GetIcon(item))
+	SetItemButtonQuality(row.slot, Compat.ItemQuality(item.id), item.id)
+	row.name:SetText(Hemlock:GetLabel(item))
+
+	local wanted, have = Hemlock:GetRequirement(item), Hemlock:GetInventory(item)
+	-- Nothing asked for counts as stocked: full bar
+	local stocked = have >= wanted
+	local percent = stocked and 1 or have / wanted
+	if compact then
+		UpdateCount(row.count, have .. "/" .. wanted, percent, stocked)
+	else
+		row.bar:Update(have .. " / " .. wanted, percent, stocked)
+	end
+
+	local buying = Hemlock:IsBuying()
+	row:SetEnabled(not buying)
+	SetItemButtonDesaturated(row.slot, buying)
+	-- The skin comes with its own slot, and the compact mode has no room for it
+	row.slotArt:SetShown(not compact and (not masque or masque.db.Disabled))
+	-- The number that is missing changes while the mouse is still on the row
+	if GameTooltip:IsOwned(row) then ShowTooltip(row) end
+end
+
+--[[*** Panel ***]]--
+
+-- The game puts the Poisons window right next to the vendor. Ask for the panel's width to be left
+-- free, but only when everything fits: otherwise the game would close the vendor to make room.
+local function ReserveSpace(shown)
+	if not SetUIPanelAttribute then return end
+	local extra = 0
+	if shown then
+		extra = GAP + panel:GetWidth()
+		local needed = MerchantFrame:GetWidth() + extra + POISONS_WINDOW_WIDTH
+		if needed > UIParent:GetWidth() - SCREEN_MARGIN then extra = 0 end
+	end
+	SetUIPanelAttribute(MerchantFrame, "extraWidth", extra)
+end
+
+-- Shows a part of one of the game's pictures. left, right, top, bottom: from 0 to 1
+local function SetAtlasPart(texture, info, left, right, top, bottom)
+	local width, height = info.rightTexCoord - info.leftTexCoord, info.bottomTexCoord - info.topTexCoord
+	texture:SetTexture(info.file or info.filename)
+	texture:SetTexCoord(info.leftTexCoord + left * width, info.leftTexCoord + right * width,
+		info.topTexCoord + top * height, info.topTexCoord + bottom * height)
+end
+
+-- Classic has templates for the pieces of a border. They fill the whole frame until their points are cleared
+local function CreatePiece(frame, template)
+	local piece = frame:CreateTexture(nil, "BORDER", template)
+	piece:ClearAllPoints()
+	return piece
+end
+
+-- The pieces of the border: upper and lower corner, upper and lower edge, right edge.
+-- The game has no plain upper ones, they are the lower ones upside down
+local function CreateMetal(art)
+	if not Compat.isModern then
+		local function Piece(template) return CreatePiece(art, template) end
+		local topEdge = Piece("_UI-Frame-Bot")
+		local left, top, _, bottom, right = topEdge:GetTexCoord()
+		topEdge:SetTexCoord(left, right, bottom, top)
+		return Piece("UI-Frame-TopCornerRightSimple"), Piece("UI-Frame-BotCornerRight"),
+			topEdge, Piece("_UI-Frame-Bot"), Piece("!UI-Frame-RightTile")
+	end
+	local function Edge(atlas, flipped)
+		local edge = art:CreateTexture(nil, "BORDER")
+		edge:SetTexCoord(0, 1, flipped and 1 or 0, flipped and 0 or 1)	-- before the atlas, like the game does
+		local info = C_Texture.GetAtlasInfo(atlas)
+		edge:SetHorizTile(info.tilesHorizontally)
+		edge:SetVertTile(info.tilesVertically)
+		edge:SetAtlas(atlas, true)
+		return edge
+	end
+	local function Corner(flipped)
+		local corner = art:CreateTexture(nil, "BORDER")
+		local info = C_Texture.GetAtlasInfo("UI-Frame-Metal-CornerBottomRight")
+		local width, height = math.min(METAL_CORNER, info.width), math.min(METAL_CORNER, info.height)
+		local top, bottom = 1 - height / info.height, 1
+		if flipped then top, bottom = bottom, top end
+		SetAtlasPart(corner, info, 1 - width / info.width, 1, top, bottom)
+		corner:SetSize(width, height)
+		return corner
+	end
+	return Corner(true), Corner(false),
+		Edge("_UI-Frame-Metal-EdgeBottom", true), Edge("_UI-Frame-Metal-EdgeBottom"), Edge("!UI-Frame-Metal-EdgeRight")
+end
+
+-- The block around the compact mode, like the game's own side tabs. The metal lies just above and below the
+-- panel. It is behind the vendor window, so that it seems to come out of it
+local function CreateArt()
+	local art = CreateFrame("Frame", nil, panel)
+	local topCorner, bottomCorner, topEdge, bottomEdge, rightEdge = CreateMetal(art)
+	for _, piece in ipairs({ topCorner, bottomCorner, topEdge, bottomEdge, rightEdge }) do
+		-- As sharp as the border of the vendor
+		piece:SetTexelSnappingBias(0)
+		piece:SetSnapToPixelGrid(false)
+	end
+	local outside = COMPACT_BORDER + METAL_BOTTOM
+	topCorner:SetPoint("TOPRIGHT", panel, METAL_RIGHT, outside)
+	bottomCorner:SetPoint("BOTTOMRIGHT", panel, METAL_RIGHT, -outside)
+	topEdge:SetPoint("TOPLEFT", panel, -METAL_HIDDEN, outside)
+	topEdge:SetPoint("TOPRIGHT", topCorner, "TOPLEFT")
+	bottomEdge:SetPoint("BOTTOMLEFT", panel, -METAL_HIDDEN, -outside)
+	bottomEdge:SetPoint("BOTTOMRIGHT", bottomCorner, "BOTTOMLEFT")
+	local shift = Compat.isModern and 0 or 1	-- the game does this too on Classic
+	rightEdge:SetPoint("TOPRIGHT", topCorner, "BOTTOMRIGHT", shift, 0)
+	rightEdge:SetPoint("BOTTOMRIGHT", bottomCorner, "TOPRIGHT", shift, 0)
+	-- Up to the middle of the metal
+	local stone = art:CreateTexture(nil, "BACKGROUND")
+	stone:SetTexture("Interface\\FrameGeneral\\UI-Background-Rock", "REPEAT", "REPEAT")
+	stone:SetHorizTile(true)
+	stone:SetVertTile(true)
+	stone:SetPoint("TOPLEFT", panel, -METAL_HIDDEN, COMPACT_BORDER / 2)
+	stone:SetPoint("BOTTOMRIGHT", panel, -COMPACT_BORDER / 2, -COMPACT_BORDER / 2)
+
+	function art:Update(height)
+		self:SetFrameStrata(MerchantFrame:GetFrameStrata())
+		self:SetFrameLevel(math.max(0, MerchantFrame:GetFrameLevel() - 1))
+		-- Higher when there are many poisons, so that the bottom still has the vendor next to it
+		local room = MerchantFrame:GetHeight() - height - COMPACT_BORDER * 2
+		local y = math.max(COMPACT_BORDER, math.min(COMPACT_TOP, room))
+		panel:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", 0, -y)
+	end
+	return art
+end
+
+-- The game's symbol for crafting orders. Its background is black: adding it to the red of the button
+-- leaves only the hammer
+local function CreateHammer(button)
+	local hammer = button:CreateTexture(nil, "OVERLAY")
+	hammer:SetSize(16, 16)
+	hammer:SetPoint("CENTER")
+	local info = C_Texture.GetAtlasInfo("UI-CraftingOrderIcon-Up")
+	if info then
+		SetAtlasPart(hammer, info, HAMMER_LEFT, HAMMER_RIGHT, HAMMER_TOP, HAMMER_BOTTOM)
+		hammer:SetPoint("CENTER", 0, -1)	-- the hammer is a bit above the middle of that part
+		hammer:SetBlendMode("ADD")
+	else
+		hammer:SetAtlas("worldquest-icon-blacksmithing")	-- no crafting orders on Classic
+	end
+	return hammer
+end
+
+-- Same panel, two looks: the compact one has its own border and background
+local function SetCompact(enabled)
+	compact = enabled
+	for _, part in ipairs({ "NineSlice", "Bg", "TopTileStreaks", "TitleContainer" }) do
+		if panel[part] then panel[part]:SetShown(not compact) end
+	end
+	local inset, restock = panel.Inset, panel.Restock
+	for _, part in ipairs({ "NineSlice", "Bg" }) do
+		if inset[part] then inset[part]:SetShown(not compact) end
+	end
+	panel.Art:SetShown(compact)
+	inset:ClearAllPoints()
+	restock:ClearAllPoints()
+	if compact then
+		inset:SetAllPoints()
+		restock:SetPoint("BOTTOMLEFT", 2, 2)
+		restock:SetPoint("BOTTOMRIGHT", -(COMPACT_BORDER + 2), 2)
+	else
+		panel:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", GAP, 0)
+		inset:SetPoint("TOPLEFT", 10, -INSET_TOP)
+		inset:SetPoint("BOTTOMRIGHT", -6, INSET_BOTTOM)
+		restock:SetPoint("BOTTOMLEFT", 10, 6)
+		restock:SetPoint("BOTTOMRIGHT", -6, 6)
+	end
+	for index, row in ipairs(rows) do LayoutRow(row, index) end
+end
+
+-- Classic: the title bar of the game has an empty socket for a close button, which the panel doesn't have.
+-- Replaced with a plain corner, and the bar goes on up to it
+local function CloseTitleBar()
+	local metal = panel.NineSlice
+	local socket = metal and metal.TopRightCorner
+	if Compat.isModern or not socket then return end
+	socket:Hide()
+	local function Piece(template) return CreatePiece(metal, template) end
+	local corner = Piece("UI-Frame-TopCornerRightSimple")	-- 11 x 11
+	corner:SetPoint("TOPRIGHT", socket, -1, 4)	-- in line with the metal of the bar and of the right side
+	local bar = Piece("_UI-Frame-TitleTile")	-- 28 high
+	bar:SetPoint("TOPLEFT", socket)
+	bar:SetPoint("TOPRIGHT", corner, "TOPLEFT", 0, -4)
+	-- Below the corner there is only the lower line of the bar
+	local line = Piece("_UI-Frame-TitleTile")
+	local left, top, _, bottom, right = line:GetTexCoord()
+	line:SetTexCoord(left, right, bottom - (bottom - top) * 10 / 28, bottom)
+	line:SetHeight(10)
+	line:SetTexelSnappingBias(0)	-- or it gets thinner than the bar
+	line:SetSnapToPixelGrid(false)
+	line:SetPoint("BOTTOMLEFT", bar, "BOTTOMRIGHT")
+	line:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 8, 0)
+	local side = Piece("!UI-Frame-RightTile")
+	side:SetPoint("TOPRIGHT", corner, "BOTTOMRIGHT", 1, 0)
+	side:SetPoint("BOTTOMRIGHT", socket)
+	local background = panel.TitleContainer.TitleBg
+	if background then background:SetPoint("TOPRIGHT", 20, -3) end
+end
+
+local function CreatePanel()
+	panel = CreateFrame("Frame", "HemlockFrame", MerchantFrame, "DefaultPanelTemplate")
+	panel:SetWidth(MIN_WIDTH)
+	-- Stay clickable when the Poisons window ends up underneath
+	panel:SetFrameStrata("HIGH")
+	panel:EnableMouse(true)
+	panel.TitleContainer.TitleText:SetText("Hemlock")
+	CloseTitleBar()
+
+	-- Right-click on the title: options
+	local title = CreateFrame("Button", nil, panel.TitleContainer)
+	title:SetAllPoints()
+	title:RegisterForClicks("RightButtonUp")
+	title:SetScript("OnEnter", function()
+		AnchorTooltip(title, TITLE_OFFSET)
+		GameTooltip:SetText("Hemlock", 1, 1, 1)
+		GameTooltip:AddLine(Hemlock:L("title_options"))
+		GameTooltip:Show()
+	end)
+	title:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	title:SetScript("OnClick", function()
+		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+		GameTooltip:Hide()
+		Hemlock:OpenSettings()
+	end)
+	panel.Title = title
+
+	local inset = CreateFrame("Frame", nil, panel, "InsetFrameTemplate")
+	panel.Inset = inset
+
+	-- Why there are no poisons to show
+	local note = inset:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	note:SetWidth(MIN_WIDTH - 40)
+	note:SetSpacing(2)
+	panel.Note = note
+
+	local restock = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+	restock:SetHeight(22)
+	restock:SetText(Hemlock:L("restock_all"))
+	-- Compact mode: a picture instead of the text
+	restock.coin = restock:CreateTexture(nil, "OVERLAY")
+	restock.coin:SetAtlas(ICON_BUY)
+	restock.coin:SetSize(16, 16)
+	restock.coin:SetPoint("CENTER")
+	restock.hammer = CreateHammer(restock)
+	-- A text that is too long ends with "...", the tooltip has all of it
+	local label = restock:GetFontString()
+	label:ClearAllPoints()
+	label:SetPoint("LEFT", 8, 0)
+	label:SetPoint("RIGHT", -8, 0)
+	label:SetWordWrap(false)
+	restock:SetScript("OnClick", function()
+		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+		if panel.allHidden then
+			Hemlock:Reset()
+		else
+			Hemlock:Restock(nil, true)
+		end
+	end)
+	restock:HookScript("OnMouseDown", function(self)
+		if self:IsEnabled() then Hemlock:PrepareWindow() end
+	end)
+	function restock:ShowTooltip()
+		AnchorTooltip(self, compact and COMPACT_OFFSET or BUTTON_OFFSET)
+		GameTooltip:SetText(self.title, 1, 1, 1)
+		local text = Hemlock:L("restock_all_desc")
+		if panel.allHidden then
+			text = Hemlock:L("option_reset_tooltip_desc")
+		elseif self.nextPoison then
+			text = Hemlock:L("craft_all_desc", self.nextPoison)
+		end
+		GameTooltip:AddLine(text, nil, nil, nil, true)
+		GameTooltip:Show()
+	end
+	restock:SetScript("OnEnter", restock.ShowTooltip)
+	restock:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	panel.Restock = restock
+
+	panel.Art = CreateArt()
+	SetCompact(false)
+	panel:SetScript("OnShow", function() ReserveSpace(true) end)
+	panel:SetScript("OnHide", function() ReserveSpace(false) end)
+	panel:Hide()
+end
+
+function Hemlock:ShowPanel()
+	if not panel then CreatePanel() end
+	panel:Show()
+	self:UpdatePanel()
+end
+
+function Hemlock:HidePanel()
+	if panel then panel:Hide() end
+end
+
+function Hemlock:UpdatePanel()
+	if not panel or not panel:IsShown() then return end
+	local listed = {}
+	for _, item in ipairs(self.items) do
+		if self:IsListed(item) then tinsert(listed, item) end
+	end
+	local shown = #listed
+	-- Nothing left to click: the button shows it all again
+	panel.allHidden = shown == 0 and self:IsAnythingExcluded() and self:CanMakePoisons()
+	local note = not self:CanMakePoisons() and "note_no_poisons" or panel.allHidden and "note_all_hidden"
+
+	if shown > 0 and not note then self:AskLayout() end
+	-- There is no room for a message in the compact mode
+	local wantsCompact = not self.db.options.detailedMode and not note and shown > 0
+	if wantsCompact ~= compact then SetCompact(wantsCompact) end
+
+	local width = compact and COMPACT_WIDTH or MIN_WIDTH
+	for index, item in ipairs(listed) do
+		local row = rows[index]
+		if not row then
+			row = CreateRow(panel.Inset)
+			LayoutRow(row, index)
+			rows[index] = row
+		end
+		UpdateRow(row, item)
+		row:Show()
+		if not compact then
+			width = math.max(width, math.ceil(row.name:GetUnboundedStringWidth()) + NAME_MARGIN)
+		end
+	end
+	for i = shown + 1, #rows do rows[i]:Hide() end
+
+	local restock = panel.Restock
+	local step, data = self:GetNextStep()
+	if panel.allHidden then
+		restock.title = self:L("option_reset_button")
+	elseif step == "buy" then
+		restock.title = self:L("buy_all")
+	elseif step == "craft" then
+		restock.title = self:L("craft_all")
+	else
+		restock.title = self:L("restock_all")
+	end
+	restock:SetText(compact and "" or restock.title)
+	restock.nextPoison = step == "craft" and data.item.name or nil
+	-- The next poison changes while the mouse is still on the button
+	if GameTooltip:IsOwned(restock) then restock:ShowTooltip() end
+	local enabled = panel.allHidden or self:IsAnythingShort() and not self:IsBuying()
+	restock:SetEnabled(enabled)
+	restock.coin:SetShown(compact and step ~= "craft")
+	restock.coin:SetDesaturated(not enabled)
+	restock.hammer:SetShown(compact and step == "craft")
+	restock.hammer:SetDesaturated(not enabled)
+
+	width = math.min(width, MAX_WIDTH)
+	if width ~= math.floor(panel:GetWidth() + 0.5) then
+		panel:SetWidth(width)
+		ReserveSpace(true)
+	end
+
+	if compact then
+		local height = COMPACT_PADDING + shown * (COMPACT_ROW_HEIGHT + ROW_GAP) + COMPACT_BUTTON
+		panel:SetHeight(height)
+		panel.Art:Update(height)
+		panel.Note:Hide()
+		return
+	end
+	local content = shown * (ROW_HEIGHT + ROW_GAP) - ROW_GAP
+	panel.Note:SetShown(note and true or false)
+	if note then
+		panel.Note:SetText(self:L(note))
+		panel.Note:SetPoint("TOP", 0, -(INSET_PADDING + content + NOTE_MARGIN))
+		content = content + panel.Note:GetStringHeight() + NOTE_MARGIN * 2
+	end
+	panel:SetHeight(INSET_TOP + INSET_BOTTOM + INSET_PADDING * 2 + content)
+end

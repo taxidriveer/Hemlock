@@ -1,0 +1,32 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+	<!-- Row of the options page where you click the icon you want, see HemlockIconChoiceMixin in Options.lua -->
+	<Frame name="HemlockIconChoiceTemplate" inherits="SettingsListElementTemplate" mixin="HemlockIconChoiceMixin" virtual="true">
+		<Size x="280" y="34"/>
+		<Scripts>
+			<OnLoad method="OnLoad"/>
+		</Scripts>
+	</Frame>
+
+	<!-- Row of the right-click menu to set the amount: the label, and the game's own slider under it. See Panel.lua -->
+	<Frame name="HemlockAmountTemplate" virtual="true">
+		<Size x="220" y="44"/>
+		<Frames>
+			<Frame parentKey="Amount" inherits="MinimalSliderWithSteppersTemplate">
+				<Size y="22"/>
+				<Anchors>
+					<Anchor point="BOTTOMLEFT" y="2"/>
+					<Anchor point="BOTTOMRIGHT" y="2"/>
+				</Anchors>
+				<Layers>
+					<Layer level="ARTWORK">
+						<FontString parentKey="Label" inherits="GameFontHighlight" justifyH="LEFT">
+							<Anchors>
+								<Anchor point="BOTTOMLEFT" relativePoint="TOPLEFT" y="2"/>
+							</Anchors>
+						</FontString>
+					</Layer>
+				</Layers>
+			</Frame>
+		</Frames>
+	</Frame>
+</Ui>

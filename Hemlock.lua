@@ -2,1140 +2,743 @@ if (select(2, UnitClass("player"))) ~= "ROGUE" then return end
 
 --[[
 Name: Hemlock
-Revision: $Rev: 1.1.4 $
 Developed by: Antiarc
 Currently maintained by: Grome
-Documentation:
 Github: https://github.com/taxidriveer/Hemlock
 Description: Minimalistic addon to automate poison buying and creation
-Dependencies: Ace-3.0, LibDropdown-1.0
 ]]--
+local addonName, ns = ...
+local Compat, Crafting = ns.Compat, ns.Crafting
 
 --[[*** Configuration ***]]--
 
---[[
-	-- Item IDs - using these precludes the need to hardcode icon paths or localize item names.
-	Crippling: 3775
-	Instant: 6947
-	Wound: 10918
-	Mind-numbing: 5237
-	Anesthetic: 21835
-	Deadly: 2892
+-- Item IDs, using these precludes the need to hardcode icon paths or localize item names.
+-- Every rank of a poison, lowest first. The first one gives the poison its name and icon.
+local poisons = {
+	{ 6947, 6949, 6950, 8926, 8927, 8928 },	-- Instant
+	{ 2892, 2893, 8984, 8985, 20844 },	-- Deadly
+	{ 3775, 3776 },				-- Crippling
+	{ 10918, 10920, 10921, 10922 },		-- Wound
+	{ 5237, 6951, 9186 },			-- Mind-numbing
+}
 
-	-- I need the Deathweed to check if it's a poison vendor. Yay for locale-agnostic code!
-	Deathweed: 5173
+-- What Burning Crusade added: more ranks, and one more poison
+if Compat.isBurningCrusade then
+	tinsert(poisons[1], 21927)			-- Instant VII
+	tAppendAll(poisons[2], { 22053, 22054 })	-- Deadly VI and VII
+	tinsert(poisons[4], 22055)			-- Wound V
+	tinsert(poisons, { 21835 })			-- Anesthetic
+end
 
-	These are the IDs of items that Hemlock should check to decide if we have an empty cache or not.
-	It's not foolproof, but it should help a bit.
-]]--
-local safeIDs = {6947, 5173, 3775}
+-- From Season of Discovery. Forever has their recipes too, but not every rogue can get them,
+-- so over there their row only appears once you know the recipe
+local rarePoisons = {
+	{ 226374, 234444 },	-- Occult
+	{ 217345 },		-- Sebacious
+	{ 217346 },		-- Numbing
+	{ 217347 },		-- Atrophic
+}
 
---[[ These should be the rank 1 poison IDs - ie, without a rank suffix! ]]--
---[[ Season of Discovery exclusive poisons: 217345 Sebacious, 217346 Numbing, 217347 Atrophic, 226374 Occult I ]]--
-local poisonIDs = {6947, 2892, 3775, 10918, 5237, 217345, 217346, 217347, 226374}
+-- Another icon for poisons that look alike. Not on Forever, which always uses the game's own
+local alternativeIcons = Compat.isModern and {} or {
+	[10918] = { option = "alternativeWoundPoisonIcon", icon = 134197 },
+	[3775] = { option = "alternativeCripplingPoisonIcon", icon = 134799 },
+}
+ns.alternativeIcons = alternativeIcons
 
---[[ These are all the Wound Poison item IDs, used for alternative icon ]]--
-local woundPoisonIDs = {10918,10920,10921,10922}
-local cripplingPoisonIDs = {3775,3776}
+-- Flash powder. Don't need anything else right now: the tooltip calls it "powder" (clicktobuy_reagent).
+local reagents = { 5140 }
 
---[[ Flash powder. Don't need anything else right now. ]]--
-local reagentIDs = {5140}
+-- Reagents only get a row when we know the spell that uses them
+local reagentSpells = {
+	[5140] = { 1856, 1857, 26889 },	-- Vanish
+}
+
+-- A vendor who sells Deathweed is a poison vendor. Yay for locale-agnostic code!
+local DEATHWEED = 5173
 
 --[[*** End Configuration ***]]--
 
---[[ Some poisons (e.g. Occult Poison I) carry their rank as part of the base item name.
-     Strip a trailing " I"/" II"/... so rank tracking works like every other poison. ]]--
-local function StripPoisonRank(name)
-	if not name then return name end
-	return (name:gsub("%s+[IVX]+$", ""))
-end
+Hemlock = {}
 
-Hemlock = LibStub("AceAddon-3.0"):NewAddon("Hemlock", "AceConsole-3.0", "AceEvent-3.0", "AceTimer-3.0")
-
-local defaults = {
-	profile = {
-		poisonRequirements = {},
-		reagentRequirements = {},
-		autoBuy = {},
-		dontUse = {},
-		options = {}
-	}
+-- Default value of each option
+local defaultOptions = {
+	buyConfirmation = true,
+	alternativeWoundPoisonIcon = false,
+	alternativeCripplingPoisonIcon = false,
+	countOldRanks = true,
+	detailedMode = false,
+	chatMessages = true,
 }
+ns.defaultOptions = defaultOptions
 
-function Hemlock:Register()
-	local options = {
-		type='group',
-		args = {
-			scan = {
-				type = "execute",
-				func = function() Hemlock:ScanPoisons(1) end,
-				name = self:L("Scan_Poisons"),
-				desc = self:L("Scan_Poison_Desc")
-			},
-			reset = {
-				type = "execute",
-				func = function() Hemlock:Reset() end,
-				name = self:L("cmd_reset"),
-				desc = self:L("cmd_reset_desc"),
-			},
-			options = {
-				type = "execute",
-				func = function() InterfaceOptionsFrame_OpenToCategory(frame); InterfaceOptionsFrame_OpenToCategory(frame); end,
-				name = self:L("cmd_options"),
-				desc = self:L("cmd_options_desc"),
-			},
-			woundicon = {
-				type = "execute",
-				func = function() 
-					if Hemlock.db.profile.options.alternativeWoundPoisonIcon == true then 
-						local optionName = self:L("option_alternativeWoundPoisonIcon")
-						local optionState = self:L("option_StateOff")
-						Hemlock.db.profile.options.alternativeWoundPoisonIcon = false
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-						self:InitFrames()
-					else
-						local optionName = self:L("option_alternativeWoundPoisonIcon")
-						local optionState = self:L("option_StateOn")
-						Hemlock.db.profile.options.alternativeWoundPoisonIcon = true
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-						self:InitFrames()
-					end
-					Hemlock:RefreshOptions()
-				end,
-				name = self:L("option_alternativeWoundPoisonIcon"),
-				desc = self:L("option_alternativeWoundPoisonIcon_desc"),
-			},
-			cripplingicon = {
-				type = "execute",
-				func = function() 
-					if Hemlock.db.profile.options.alternativeCripplingPoisonIcon == true then 
-						local optionName = self:L("option_alternativeCripplingPoisonIcon")
-						local optionState = self:L("option_StateOff")
-						Hemlock.db.profile.options.alternativeCripplingPoisonIcon = false
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-						self:InitFrames()
-					else
-						local optionName = self:L("option_alternativeWoundPoisonIcon")
-						local optionState = self:L("option_StateOn")
-						Hemlock.db.profile.options.alternativeCripplingPoisonIcon = true
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-						self:InitFrames()
-					end
-					Hemlock:RefreshOptions()
-				end,
-				name = self:L("option_alternativeCripplingPoisonIcon"),
-				desc = self:L("option_alternativeCripplingPoisonIcon_desc"),
-			},
-			messages = {
-				type = "execute",
-				func = function() 
-					if Hemlock.db.profile.options.chatMessages == true then 
-						local optionName = self:L("option_chatMessages")
-						local optionState = self:L("option_StateOff")
-						Hemlock.db.profile.options.chatMessages = false
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-					else
-						local optionName = self:L("option_chatMessages")
-						local optionState = self:L("option_StateOn")
-						Hemlock.db.profile.options.chatMessages = true
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-					end
-					Hemlock:RefreshOptions()
-				end,
-				name = self:L("option_chatMessages"),
-				desc = self:L("option_chatMessages_desc"),
-			},
-			smart = {
-				type = "execute",
-				func = function() 
-					if Hemlock.db.profile.options.smartPoisonCount == true then 
-						local optionName = self:L("option_smartPoisonCount")
-						local optionState = self:L("option_StateOff")
-						Hemlock.db.profile.options.smartPoisonCount = false
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-						self:InitFrames()
-					else
-						local optionName = self:L("option_smartPoisonCount")
-						local optionState = self:L("option_StateOn")
-						Hemlock.db.profile.options.smartPoisonCount = true
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-						self:InitFrames()
-					end
-					Hemlock:RefreshOptions()
-				end,
-				name = self:L("option_smartPoisonCount"),
-				desc = self:L("option_smartPoisonCount_desc"),
-			},
-			ranks = {
-				type = "execute",
-				func = function() 
-					if Hemlock.db.profile.options.ignoreLowerRankPoisons == true then 
-						local optionName = self:L("option_ignoreLowerRankPoisons")
-						local optionState = self:L("option_StateOff")
-						Hemlock.db.profile.options.ignoreLowerRankPoisons = false
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-						self:InitFrames()
-					else
-						local optionName = self:L("option_ignoreLowerRankPoisons")
-						local optionState = self:L("option_StateOn")
-						Hemlock.db.profile.options.ignoreLowerRankPoisons = true
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-						self:InitFrames()
-					end
-					Hemlock:RefreshOptions()
-				end,
-				name = self:L("option_ignoreLowerRankPoisons"),
-				desc = self:L("option_ignoreLowerRankPoisons_desc"),
-			},
-			confirmation = {
-				type = "execute",
-				func = function() 
-					if Hemlock.db.profile.options.buyConfirmation == true then 
-						local optionName = self:L("option_buyConfirmation")
-						local optionState = self:L("option_StateOff")
-						Hemlock.db.profile.options.buyConfirmation = false
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-						self:InitFrames()
-					else
-						local optionName = self:L("option_buyConfirmation")
-						local optionState = self:L("option_StateOn")
-						Hemlock.db.profile.options.buyConfirmation = true
-						Hemlock:Print(optionName,"-|cffffd200",optionState.."|r")
-						self:InitFrames()
-					end
-					Hemlock:RefreshOptions()
-				end,
-				name = self:L("option_buyConfirmation"),
-				desc = self:L("option_buyConfirmation_desc"),
-			}
-		}
-	}
-	for k, v in pairs(self.db.profile.poisonRequirements) do
-		options.args[gsub(k, " ", "")] = {
-			type = "group",
-			name = k,
-			desc = self:L("cmd_poison_description"),
-			args = {
-				amount = {
-					type = 'range',
-					name = k,
-					min = 0,
-					max = 100,
-					step = 5,
-					isPercent = false,
-					desc = self:L("specify_make", k),
-					get = function()
-						return self.db.profile.poisonRequirements[k]
-					end,
-					set = function(_,v2)
-						self.db.profile.poisonRequirements[k] = v2
-						self:InitFrames()
-					end
-				},
-				exclude = {
-					type = "toggle",
-					name = self:L("dont_include", k),
-					desc = self:L("dont_include_desc", k),
-					get = function()
-						return self.db.profile.dontUse[k]
-					end,
-					set = function(_,v2)
-						self.db.profile.dontUse[k] = v2
-						self:InitFrames()
-					end
-				}
-			}
-		}
-	end
-	for k, v in pairs(self.db.profile.reagentRequirements) do
-		options.args[gsub(k, " ", "")] = {
-			type = "group",
-			name = k,
-			desc = self:L("cmd_reagent_description"),
-			args = {
-				amount = {
-					type = 'range',
-					name = k,
-					min = 0,
-					max = 100,
-					step = 5,
-					isPercent = false,
-					desc = self:L("specify_make", k),
-					get = function()
-						return self.db.profile.reagentRequirements[k]
-					end,
-					set = function(_,v2)
-						self.db.profile.reagentRequirements[k] = v2
-						self:InitFrames()
-					end
-				},
-				exclude = {
-					type = "toggle",
-					name = self:L("dont_include", k),
-					desc = self:L("dont_include_desc", k),
-					get = function()
-						return self.db.profile.dontUse[k]
-					end,
-					set = function(_,v2)
-						self.db.profile.dontUse[k] = v2
-						self:InitFrames()
-					end
-				},
-				autobuy = {
-					type = "toggle",
-					name = self:L("autobuy", k),
-					desc = self:L("autobuy_desc", itemName, k),
-					get = function() return self.db.profile.autoBuy[k] end,
-					set	= function(_,v) self.db.profile.autoBuy[k] = v end
-				}
-			}						
-		}
-	end
-	LibStub("AceConfig-3.0"):RegisterOptionsTable("Hemlock", options, {"Hemlock"})
-	self.db:RegisterDefaults(defaults)
+--[[*** Items ***
+	One entry per row of the panel. The settings are saved under the item's name,
+	exactly like the previous versions did, so nobody loses their amounts.
+]]--
+local items = {}
+Hemlock.items = items
+
+for _, ranks in ipairs(poisons) do
+	tinsert(items, { id = ranks[1], ranks = ranks, isPoison = true })
+end
+for _, ranks in ipairs(rarePoisons) do
+	tinsert(items, { id = ranks[1], ranks = ranks, isPoison = true, onlyIfKnown = Compat.isModern })
+end
+for _, itemID in ipairs(reagents) do
+	tinsert(items, { id = itemID })
 end
 
-function Hemlock:InitializeDB()
-	for k,v in ipairs(poisonIDs) do
-		local item = Item:CreateFromItemID(v)
-		item:ContinueOnItemLoad(function()
-			local itemName = GetItemInfo(v)	
-			defaults.profile.poisonRequirements[StripPoisonRank(itemName)] = 0
-		end)
+-- Same layout as the previous versions, which saved through AceDB, so nobody loses their settings
+local function LoadSettings()
+	HemlockDBPC = HemlockDBPC or {}
+	local saved = HemlockDBPC
+	local key = saved.profileKeys and select(2, next(saved.profileKeys)) or "Default"
+	saved.profiles = saved.profiles or {}
+	saved.profiles[key] = saved.profiles[key] or {}
+	local db = saved.profiles[key]
+	for _, name in ipairs({ "poisonRequirements", "reagentRequirements", "autoBuy", "dontUse", "ranks", "options" }) do
+		db[name] = db[name] or {}
 	end
-	for k,v in ipairs(reagentIDs) do
-		local item = Item:CreateFromItemID(v)
-		item:ContinueOnItemLoad(function()
-			local itemName = GetItemInfo(v)	
-			defaults.profile.reagentRequirements[itemName] = 0
-		end)
+	db.options.smartPoisonCount = nil	-- removed in 2.0.0, the stock bar replaces it
+	-- "Ignore Lower Ranks" was turned around in 2.0.0
+	if db.options.ignoreLowerRankPoisons ~= nil then
+		db.options.countOldRanks = not db.options.ignoreLowerRankPoisons
+		db.options.ignoreLowerRankPoisons = nil
 	end
-	self.db.defaults.profile.options.smartPoisonCount = false
-	defaults.profile.options.chatMessages = true
-	self.db.defaults.profile.options.buyConfirmation = true
-	self.db.defaults.profile.options.alternativeWoundPoisonIcon = false
-	self.db.defaults.profile.options.alternativeCripplingPoisonIcon = false
-	self.db.defaults.profile.options.ignoreLowerRankPoisons = false
+	for option, default in pairs(defaultOptions) do
+		if db.options[option] == nil then db.options[option] = default end
+	end
+	-- [itemID] = recipe, remembered between sessions so the Poisons window is only needed to craft.
+	-- A game update can change the reagents, so start over on a new build.
+	local build = select(2, GetBuildInfo())
+	if saved.build ~= build or not saved.recipes then
+		saved.build, saved.recipes = build, {}
+	end
+	return db, saved.recipes
 end
 
-function Hemlock:OnInitialize()
-	self.db = LibStub("AceDB-3.0"):New("HemlockDB", defaults, true)
-	self.db = LibStub("AceDB-3.0"):New("HemlockDBPC", defaults, true)
-	self:InitializeDB()
-	self:Register()
-	self:ConfirmationPopupCheckbox()
-	confirmationCheckBoxFrame:Hide()
-	self.enabled = false
-	self:RegisterEvent("MERCHANT_SHOW");
-	self:RegisterEvent("MERCHANT_CLOSED");
-	self:RegisterEvent("BAG_UPDATE");
-	self:RegisterEvent("PLAYER_LOGIN");
-	self.frameIndex = 0
-	self.frames = {}
-	self.buyTable = {}
-	self.buyTable["InitialInventory"] = {}
-	self.buyTable["CurrentInventory"] = {}
-	self.buyTable["OnQueue"] = {}
-	self.buyTable["ConfirmationPopup"] = {}
-	self.inited = false
-end
+function Hemlock:Initialize()
+	self.db, self.recipes = LoadSettings()
+	self.queue = {}		-- [itemID] = how many we should end up with once the purchase arrives
 
-function Hemlock:PLAYER_LOGIN()	
-	-- Detect whether or not we know poison.
-	for i = 1, MAX_SKILLLINE_TABS do
-		local name, texture, offset, numSpells = GetSpellTabInfo(i);
-		if not name then
-			break;
-		end
-		for s = offset + 1, offset + numSpells do
-			local spell, rank = GetSpellBookItemName(s, BOOKTYPE_SPELL);
-			local texture = GetSpellTexture(s, BOOKTYPE_SPELL)
-			if strfind(texture, "136242") then
-				self.poisonSpellName = spell
-				break
-			end
-		end
-		if self.poisonSpellName then break end
-	end
-	if not self.poisonSpellName then return end
-	for k,v in ipairs(safeIDs) do
-		local item = Item:CreateFromItemID(v)
-		item:ContinueOnItemLoad(function()
-			local itemName = GetItemInfo(v)	
-			if not GetItemInfo(v) then
-				StaticPopup_Show("HEMLOCK_NOTIFY_NEED_SCAN")
-			end
-		end)	
-	end
-	-- Backward compatibility
-	if Hemlock.db.profile.options.smartButtonCount == true then 
-		Hemlock.db.profile.options.smartPoisonCount = true
-		Hemlock.db.profile.options.smartButtonCount = nil
-	end
-end
-
-function Hemlock:MakeFrame(itemID, space, lastFrame, frameType)
-	local woundPoison = false
-	local cripplingPoison = false
-	local alternativeIconApplied = false
-	local alternativeWoundPoisonIcon = Hemlock.db.profile.options.alternativeWoundPoisonIcon
-	local alternativeCripplingPoisonIcon = Hemlock.db.profile.options.alternativeCripplingPoisonIcon
-	local itemName, _, _, _, _, _, _, _, _, invTexture = GetItemInfo(itemID)
-	itemName = StripPoisonRank(itemName) -- "Occult Poison I" -> "Occult Poison"
-	-- Get wound poison ID based on the rank
-	for k,v in ipairs(woundPoisonIDs) do
-		if itemID == v then
-			woundPoison = true
-		end
-	end
-	-- Get crippling poison ID based on the rank
-	for k,v in ipairs(cripplingPoisonIDs) do
-		-- print("itemID",itemID, "v",v)
-		if itemID == v then
-			cripplingPoison = true
-		end
-	end
-	-- Configure requirements to 0 if no entry in the db, used for the first load
-	if not itemName then return nil end
-	if not self.db.profile.poisonRequirements[itemName] then
-		self.db.profile.poisonRequirements[itemName] = 0
-	end	
-	-- Created frame
-	local f = getglobal("HemlockPoisonButton" .. itemID)
-	if not f then
-		f = CreateFrame("Button", "HemlockPoisonButton" .. itemID, HemlockFrame, "HemlockPoisonTemplate")
-		tinsert(self.frames, f)
-	end
-	if self.frameIndex == 0 then
-		f:SetPoint("TOP", HemlockFrame, "TOP", 0, space)
-	else
-		f:SetPoint("TOP", lastFrame, "BOTTOM", 0, space)
-	end
-	-- Apply alternative poisons icon
-	-- WoundPoison
-	if (alternativeWoundPoisonIcon and woundPoison) then
-		f:SetNormalTexture(134197)
-		alternativeIconApplied = true
-	else
-		if not alternativeIconApplied then
-			f:SetNormalTexture(invTexture)
-		end
-	end
-	-- CripplingPoison
-	if (alternativeCripplingPoisonIcon and cripplingPoison) then
-		f:SetNormalTexture(134799)
-		alternativeIconApplied = true
-	else
-		if not alternativeIconApplied then
-			f:SetNormalTexture(invTexture)
-		end
-	end
-	f:Show()
-	f.tooltipText = itemName
-	-- Ace3 menu
-	local menu = {}
-	if frameType == 1 then
-		menu = {
-			type = "group",
-			args = {
-				slider = {
-					type = 'range',
-					name = "|cffffffff" .. itemName,
-					desc = "|cffffd200" .. self:L("specify_make", itemName),
-					min = 0,
-					max = 100,
-					step = 5,
-					order = 200,
-					isPercent = false,
-					get = function()
-						return self.db.profile.poisonRequirements[itemName]
-					end,
-					set = function(_,v2)
-						self.db.profile.poisonRequirements[itemName] = v2
-						Hemlock:ButtonText(f,itemName,frameType)
-					end,
-				},
-				exclude = {
-					type = "toggle",
-					name = "|cffffffff" .. self:L("dont_include", itemName),
-					desc = "|cffffd200" .. self:L("dont_include_desc", itemName),
-					get = function()
-						return self.db.profile.dontUse[itemName]
-					end,
-					set = function(_,v2)
-						self.db.profile.dontUse[itemName] = v2
-						commanddItemName = itemName:gsub("%s+", "")
-						local buttonStatus = self.db.profile.dontUse[itemName]
-						if (buttonStatus) then
-							Hemlock:PrintMessage(self:L("exclude_message", commanddItemName))
-						end
-						self:InitFrames()
-					end
-				},				
-			}
-		}
-		Hemlock:ButtonText(f,itemName,frameType)
-		
-		f:RegisterForClicks("LeftButtonUp", "RightButtonUp");		
-		f:SetScript("OnEnter", function()
-				if (LDDMenu) then
-					LDDMenu:Release();
-				end
-				GameTooltip:Hide();
-				GameTooltip:SetOwner(UIParent,"ANCHOR_NONE");
-				GameTooltip:SetPoint("LEFT", "HemlockPoisonButton" .. itemID, "RIGHT",3, 0);
-				GameTooltip:SetText(f.tooltipText, 1, 1, 1);
-				GameTooltip:AddLine (self:L("clicktobuy"));
-				if Hemlock.db.profile.options.smartPoisonCount then
-					GameTooltip:AddLine (self:L("clicktosetsmart",itemName,self.db.profile.poisonRequirements[itemName],self:GetPoisonsInInventory(itemName)));
-				else
-					GameTooltip:AddLine (self:L("clicktoset",itemName));
-				end
-				GameTooltip:Show()
-		end)
-		f:SetScript("OnClick", function(self, button)
-			if (button == "LeftButton") then
-				if TradeSkillFrame and TradeSkillFrame:IsVisible() then
-					Hemlock:GetNeededPoisons(itemName, f)
-				else
-					CastSpellByName(Hemlock.poisonSpellName)
-					C_Timer.After(0.1, function() 
-						Hemlock:GetNeededPoisons(itemName, f) 
-					end)
-				end
-			end
-			if (button == "RightButton") then
-				GameTooltip:Hide();
-				LDDMenu = LibStub("LibDropdown-1.0"):OpenAce3Menu(menu)
-				LDDMenu:SetPoint("TOPLEFT", "HemlockPoisonButton" .. itemID, "TOPRIGHT", 3, 1);
-			end
-		end)
-	else
-		menu = {
-			type = "group",
-			args = {
-				slider = {
-					type = 'range',
-					name = "|cffffffff" .. itemName,
-					desc = "|cffffd200" .. self:L("specify_make", itemName),
-					min = 0,
-					max = 100,
-					step = 5,
-					isPercent = false,
-					order = 200,
-					get = function()
-						return self.db.profile.reagentRequirements[itemName]
-					end,
-					set = function(_,v2)
-						self.db.profile.reagentRequirements[itemName] = v2
-						Hemlock:ButtonText(f,itemName,frameType)
-					end
-				},
-				autobuy = {
-					type = "toggle",
-					name = "|cffffffff" .. self:L("autobuy"),
-					desc = "|cffffd200" .. self:L("autobuy_desc", itemName),
-					get  = function() return self.db.profile.autoBuy[itemName] end,
-					set	= function(_,v) self.db.profile.autoBuy[itemName] = v end
-				},
-				exclude = {
-					type = "toggle",
-					name = "|cffffffff" .. self:L("dont_include", itemName),
-					desc = "|cffffd200" .. self:L("dont_include_desc", itemName),
-					get = function()
-						return self.db.profile.dontUse[itemName]
-					end,
-					set = function(_,v2)
-						self.db.profile.dontUse[itemName] = v2
-						commanddItemName = itemName:gsub("%s+", "")
-						local buttonStatus = self.db.profile.dontUse[itemName]
-						if (buttonStatus) then
-							Hemlock:PrintMessage(self:L("exclude_message", commanddItemName))
-						end
-						self:InitFrames()
-					end
-				}				
-			}
-		}
-		Hemlock:ButtonText(f,itemName,frameType)	
-		f:RegisterForClicks("LeftButtonUp", "RightButtonUp");		
-		f:SetScript("OnEnter", function()
-				if (LDDMenu) then
-					LDDMenu:Release();
-				end
-				GameTooltip:Hide();
-				GameTooltip:SetOwner(UIParent,"ANCHOR_NONE");
-				GameTooltip:SetPoint("LEFT", "HemlockPoisonButton" .. itemID, "RIGHT", 3, 0);
-				GameTooltip:SetText(f.tooltipText, 1, 1, 1);
-				GameTooltip:AddLine (self:L("clicktobuy"));
-				if Hemlock.db.profile.options.smartPoisonCount then
-					GameTooltip:AddLine (self:L("clicktosetsmart",itemName,self.db.profile.reagentRequirements[itemName],GetItemCount(itemName)));
-				else
-					GameTooltip:AddLine (self:L("clicktoset",itemName));
-				end
-				GameTooltip:Show()
-		end)
-		f:SetScript("OnClick", function(self, button)
-			if (button == "LeftButton") then
-				local toBuy = Hemlock.db.profile.reagentRequirements[itemName] - GetItemCount(itemName)
-				if toBuy > 0 then
-					f:Disable()
-					f:GetNormalTexture():SetDesaturated(true)
-					Hemlock:BuyVendorItem(itemName, toBuy)
-				else
-					Hemlock:PrintMessage(Hemlock:L("skippingReagent", itemName, Hemlock.db.profile.reagentRequirements[itemName], GetItemCount(itemName)))
-					PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON);
-				end
-			end
-			if (button == "RightButton") then
-				GameTooltip:Hide();
-				LDDMenu = LibStub("LibDropdown-1.0"):OpenAce3Menu(menu)
-				LDDMenu:SetPoint("TOPLEFT", "HemlockPoisonButton" .. itemID, "TOPRIGHT", 3, 1);
-			end
-		end)
-	end
-	f.item_id = itemID
-	f.item_type = frameType
-	if self.db.profile.dontUse[itemName] then
-		f:Hide()
-		return nil
-	end
-	self.frameIndex = self.frameIndex + 1
-	return f
-end
-
-function Hemlock:InitFrames()
-	local lastFrame = nil
-	local space = -3
-	self.frameIndex = 0
-	for k,v in pairs(poisonIDs) do
-		local lf = Hemlock:MakeFrame(v, space, lastFrame, 1)
-		if lf then lastFrame = lf end
-	end
-	for k,v in pairs(reagentIDs) do
-		local lf = Hemlock:MakeFrame(v, space, lastFrame, 2)
-		if lf then lastFrame = lf end
-	end
-	if lastFrame then
-		HemlockFrame:SetHeight((lastFrame:GetHeight() + math.abs(space)) * self.frameIndex + math.abs(space))
-	else
-		Hemlock:Reset()
-	end
-end
-
-function Hemlock:OnEnable()
-	self.enabled = true
-end
-
-function Hemlock:OnDisable()
-	self.enabled = false
-end
-
-function Hemlock:Reset()
-	self.db.profile.dontUse = {}
-	self:InitFrames()
-	self:Print(self:L("cmd_reset_message"))
-end
-
-function Hemlock:PrintMessage(text,arg)
-	if (Hemlock.db.profile.options.chatMessages) then
-		if arg then
-			Hemlock:Print(text, arg)
+	self:RegisterSettings()
+	self:RegisterMasque()
+	SLASH_HEMLOCK1 = "/hemlock"
+	SlashCmdList["HEMLOCK"] = function(text)
+		if strtrim(text):lower() == "reset" then
+			StaticPopup_Show("HEMLOCK_RESET")
 		else
-			Hemlock:Print(text)
+			self:OpenSettings()
 		end
 	end
-end
 
-function Hemlock:ButtonText(f,itemName,frameType)
-	if frameType == 1 then
-		-- Color the text based on inventory and requirements
-		local poisonRequirement = self.db.profile.poisonRequirements[itemName]
-		local poisonInventory = self:GetPoisonsInInventory(itemName)
-		if (poisonRequirement > poisonInventory) then
-			color = "|cffff0055"
-		else
-			color = "|cff00C621"
-		end	
-		-- Set text to Smart Poison count or default layout
-		if (Hemlock.db.profile.options.smartPoisonCount and poisonRequirement and poisonInventory) then
-			poisonSmartText = poisonRequirement - poisonInventory
-			if poisonSmartText < 1 then
-				poisonSmartText = 0
-			end
-			f:SetText(color .. poisonSmartText)
-		else
-			f:SetText(poisonRequirement .. "\n" .. color .. poisonInventory)
-		end
-	else
-		local reagentRequirements = self.db.profile.reagentRequirements[itemName] or 0
-		local reagentInventory = GetItemCount(itemName) or 0
-		if (reagentRequirements > reagentInventory) then
-			color = "|cffff0055"
-		else
-			color = "|cff00C621"
-		end
-		if (Hemlock.db.profile.options.smartPoisonCount and reagentRequirements and reagentInventory) then
-			reagentSmartText = reagentRequirements - reagentInventory
-			if reagentSmartText < 1 then
-				reagentSmartText = 0
-			end
-			f:SetText(color .. reagentSmartText)
-		else
-			f:SetText(reagentRequirements .. "\n" .. color .. reagentInventory)
-		end
-	end
-end
-
-function Hemlock:ConfirmationPopup(popupText,frame,pName)
-	-- Get reagents total price
-	local totalReagentPrice = 0
-	if MerchantFrame:IsVisible() then
-		for i = 1, GetMerchantNumItems() do
-			local merchandRName, _, merchandRPrice, merchandRQuantity = GetMerchantItemInfo(i)
-			if merchandRName then
-				for buyrName, buyrToBuy in pairs(self.buyTable.ConfirmationPopup) do
-					if buyrName then
-						if merchandRName == buyrName then
-							reagentPrice = ((buyrToBuy * merchandRPrice) / merchandRQuantity)
-							totalReagentPrice = totalReagentPrice + reagentPrice
-						end
-					end
-				end
-			end
-		end
-	end	
-	-- Popup dialog
-	StaticPopupDialogs["HEMLOCK_CONFIRMATION"] = {
-		text = "|cff55ff55Hemlock|r\n" .. popupText,
-		button1 = self:L("popup_buy"),
-		button2 = self:L("popup_cancel"),
-		hasMoneyFrame = 1,
-		OnAccept = function()
-			Hemlock:ConfirmationPopupAccepted(frame,pName)
-		end,
-		OnShow = function(self)
-			MoneyFrame_Update(self.moneyFrame, totalReagentPrice);
-		end,
-		timeout = 0,
-		whileDead = true,
-		hideOnEscape = true,
-		preferredIndex = 3,
-	}
-	StaticPopup_Show ("HEMLOCK_CONFIRMATION")
-	local checkboxState = Hemlock.db.profile.options.buyConfirmation
-	if checkboxState then checkboxState = false else checkboxState = true end
-	confirmationCheckBox:SetChecked(checkboxState);
-	confirmationCheckBoxFrame:Show()
-end
-
-function Hemlock:ConfirmationPopupAccepted(frame,pName)
-	frame:Disable()
-	frame:GetNormalTexture():SetDesaturated(true)
-	-- failsafe if something goes wrong with the reagents detection, hopefully we never going to need this!
-	self:ScheduleTimer((function() frame:Enable(); frame:GetNormalTexture():SetDesaturated(false); end), 10)
-	for rName, rToBuy in pairs(self.buyTable.ConfirmationPopup) do
-		if rName then	
-			-- Add reagents to OnQueue
-			if Hemlock.buyTable.OnQueue[rName] then
-				Hemlock.buyTable.OnQueue[rName] = Hemlock.buyTable.OnQueue[rName] + rToBuy
-			else
-				self.buyTable.OnQueue[rName] = rToBuy
-			end		
-			local buyResult = self:BuyVendorItem(rName, rToBuy)
-			if not buyResult then
-				Hemlock:PrintMessage(self:L("unableToBuy", rToBuy, pName))
-				self.noMessage = true
-			else
-				self.noMessage = false
-			end
-		end
-	end
-	if not self.noMessage then
-		Hemlock:PrintMessage(self:L("pleasepress",  pName))
-		return
-	end
-end
-
-function Hemlock:ConfirmationPopupCheckbox()
-	confirmationCheckBox = CreateFrame("CheckButton", "confirmationCheckBoxFrame", StaticPopup3, "ChatConfigCheckButtonTemplate");
-	confirmationCheckBox:SetPoint("TOPRIGHT", -8.5, -8.5);
-	confirmationCheckBoxFrame:SetScale(0.92);
-	confirmationCheckBoxFrameText:SetText(self:L("popup_checkBoxText"));
-	confirmationCheckBoxFrameText:SetFont("Fonts\\FRIZQT__.TTF", 9.5)
-	confirmationCheckBoxFrameText:SetPoint("LEFT", -23, 0);
-	confirmationCheckBox.tooltip = self:L("popup_checkBox");
-	confirmationCheckBox:SetScript("OnClick", function(self)
-		local value = self:GetChecked()
-		if value then value = false else value = true end
-		Hemlock.db.profile.options.buyConfirmation = value
-		Hemlock:RefreshOptions()
-		PlaySound(856)
-	end);
-end
-
-function Hemlock:RefreshOptions()
-	PlaySound(856)
-	-- Verify if the options are loaded and update them
-	if HemlockCheckBoxSmartPoisonCount then
-		HemlockCheckBoxSmartPoisonCount:SetChecked(Hemlock.db.profile.options.smartPoisonCount)
-		HemlockCheckBoxChatMessages:SetChecked(Hemlock.db.profile.options.chatMessages)
-		HemlockCheckBoxAlternativeWoundPoisonIcon:SetChecked(Hemlock.db.profile.options.alternativeWoundPoisonIcon)
-		HemlockCheckBoxAlternativeCripplingPoisonIcon:SetChecked(Hemlock.db.profile.options.alternativeCripplingPoisonIcon)
-		HemlockCheckBoxBuyConfirmation:SetChecked(Hemlock.db.profile.options.buyConfirmation)
-		HemlockCheckBoxIgnoreLowerRankPoisons:SetChecked(Hemlock.db.profile.options.ignoreLowerRankPoisons)
-	end
-end
-
-function Hemlock:MERCHANT_SHOW()
-	local localclass, trueclass = UnitClass("player")
-	-- We clean the previous buy queue to be safe...
-	for k, v in pairs(self.buyTable.OnQueue) do self.buyTable.OnQueue[k] = nil end
-	if trueclass ~= "ROGUE" or not self.poisonSpellName or not IsUsableSpell(self.poisonSpellName) or not self.enabled then return end
-	if not self.inited then
-		self:InitFrames()
-		self.inited = true
-	end
-	HemlockFrame:Hide()
-	-- Autobuy part
-	for itemName, v in pairs(self.db.profile.autoBuy) do
-		if v then
-			local toBuy = self.db.profile.reagentRequirements[itemName] - GetItemCount(itemName)
-			if toBuy > 0 then
-				Hemlock:BuyVendorItem(itemName, toBuy)
-			end
-		end
-	end
-	-- Check marchand items
-	local haveNils = false
-	self.claimedReagents = {}
-	for i = 1, GetMerchantNumItems() do
-		local id = GetMerchantItemID(i)
-		local item = Item:CreateFromItemID(id)	
-		item:ContinueOnItemLoad(function()
-			local link = GetMerchantItemLink(i)
-			-- If this is a deathweed vendor, we'll assume he's selling poison.
-			if link and strfind(link, "Hitem:5173:") then
-				HemlockFrame:Show()
-				Hemlock:BAG_UPDATE()
-				-- Update initial inventory
-				for reagent = 1, GetMerchantNumItems() do
-					local id = GetMerchantItemID(reagent)
-					local item = Item:CreateFromItemID(id)	
-					item:ContinueOnItemLoad(function()
-						local reagentName = GetMerchantItemInfo(reagent)
-						self.buyTable.InitialInventory[reagentName] = GetItemCount(reagentName)
-					end)
-				end
-				return
-			elseif not link then
-				haveNils = true
-			end
-		end)
-	end
-	-- We are not supposed to see this anymore since we are using ContinueOnItemLoad
-	if haveNils then
-		self:Print(self:L("cached_data_warning"))
-	end
-end
-
-function Hemlock:MERCHANT_CLOSED()
-	local popup_confirmation = StaticPopupDialogs["HEMLOCK_CONFIRMATION"]
-	if popup_confirmation then
-		confirmationCheckBoxFrame:Hide()
-		StaticPopup_Hide("HEMLOCK_CONFIRMATION");
-	end
-end
-
-function Hemlock:BAG_UPDATE(bag_id)
-	if HemlockFrame:IsVisible() then
-		local CurrentInventoryReagents = 0
-		local OnQueueReagents = 0
-		-- Update button text
-		for k, f in pairs(self.frames) do
-			if f then
-				local itemName, _, _, _, _, _, _, _, _, invTexture = GetItemInfo(f.item_id)
-				itemName = StripPoisonRank(itemName)
-				if f.item_type == 1 then
-					Hemlock:ButtonText(f,itemName,f.item_type)
-				elseif f.item_type == 2 then
-					Hemlock:ButtonText(f,itemName,f.item_type)					
-				end
-			end
-		end
-		-- Update CurrentInventory
-		for reagent = 1, GetMerchantNumItems() do
-			local id = GetMerchantItemID(reagent)
-			local item = Item:CreateFromItemID(id)	
-			item:ContinueOnItemLoad(function()
-				local reagentName = GetMerchantItemInfo(reagent)
-				self.buyTable.CurrentInventory[reagentName] = GetItemCount(reagentName)
-				CurrentInventoryReagents = CurrentInventoryReagents + 1
+	for _, item in ipairs(items) do
+		-- Not every version of the game has all of them. Without a name an item never gets a row
+		if C_Item.GetItemInfoInstant(item.id) then
+			Item:CreateFromItemID(item.id):ContinueOnItemLoad(function()
+				-- Some poisons (e.g. Occult Poison I) carry their rank as part of the base item name.
+				item.name = Compat.ItemName(item.id):gsub("%s+[IVX]+$", "")
+				self:UpdatePanel()
 			end)
 		end
-		-- Enable frame based on inventory status
-		for reagentNameOnQueue, reagentValueOnQueue in pairs(self.buyTable.OnQueue) do 
-			for reagentNameCurrentInventory, reagentValueCurrentInventory in pairs(self.buyTable.CurrentInventory) do
-				if reagentNameOnQueue == reagentNameCurrentInventory then
-					-- Hemlock:Print("|cff7777ffChecking queue item:|r",reagentNameCurrentInventory)
-					-- Hemlock:Print("In Queue:", reagentValueOnQueue)
-					-- Hemlock:Print("Initial inventory:", self.buyTable.InitialInventory[reagentNameCurrentInventory])
-					local newReagents = reagentValueCurrentInventory - self.buyTable.InitialInventory[reagentNameCurrentInventory]
-					-- Hemlock:Print("New Reagents:",newReagents)			
-					-- Hemlock:Print("Current Inventory:", reagentValueCurrentInventory)
-					if newReagents >= reagentValueOnQueue then
-						-- Hemlock:Print("|cffff7777Cleaning:|r",reagentNameOnQueue)
-						self.buyTable.OnQueue[reagentNameOnQueue] = nil
-					end
-					-- Hemlock:Print("------------------")
-				end
-			end
-		end	
-		-- Count how many reagents we have in our buy queue
-		for k, v in pairs(Hemlock.buyTable.OnQueue) do
-			OnQueueReagents = OnQueueReagents + 1
-		end	
-		-- Enable Hemlock frames if the queue is empty
-		if OnQueueReagents < 1 then
-			-- Hemlock:Print("|cff77ff77Enable frames|r")
-			for k, v in pairs(self.frames) do 
-				v:Enable()
-				v:GetNormalTexture():SetDesaturated(false)
-			end
-			-- Hemlock:Print("|cff77ff77Update initial inventory|r")
-			for reagent = 1, GetMerchantNumItems() do
-				local id = GetMerchantItemID(reagent)
-				local item = Item:CreateFromItemID(id)	
-				item:ContinueOnItemLoad(function()
-					local reagentName = GetMerchantItemInfo(reagent)
-					self.buyTable.InitialInventory[reagentName] = GetItemCount(reagentName)
-				end)
-			end
-		end
 	end
 end
 
-function Hemlock:GetPoisonsInInventory(name)
-	-- Ignore poisons in inventory that are not the highest rank, this doesn't work well... (yet)
-	self.ignoreLowerRanks = Hemlock.db.profile.options.ignoreLowerRankPoisons
-	if not self.ignoreLowerRanks then
-		local totalCount = 0
-		local rankStrings = {" X", " IX", " VIII", " VII", " VI", " V", " IV", " III", " II", " I", "I", ""}
-		for idx, str in ipairs(rankStrings) do
-			itemName = name .. str
-			count = GetItemCount(itemName)  or 0
-			totalCount = totalCount + count
-		end
-		if totalCount > 0 then
-			return totalCount
-		else
-			return 0
-		end
-	else
-		local rankStrings = {"XX", "XIX", "XVIII", "XVII", "XVI", "XV", "XIV", "XIII", "XII", "XI", "X", "IX", "VIII", "VII", "VI", "V", "IV", "III", "II", "I"}
-		for idx, str in ipairs(rankStrings) do
-			if GetItemCount(name .. " " .. str) > 0 then
-				return GetItemCount(name .. " " .. str)
-			end
-		end
-		if GetItemCount(name) > 0 then
-			return GetItemCount(name)
-		end
-		return 0
-	end	
-end
+-- Event name = method of Hemlock
+local events = {
+	MERCHANT_SHOW = "VendorOpened",
+	MERCHANT_UPDATE = "CheckVendor",
+	MERCHANT_CLOSED = "VendorClosed",
+	BAG_UPDATE_DELAYED = "BagsChanged",
+	TRADE_SKILL_SHOW = "RecipesChanged",
+	[Compat.isModern and "TRADE_SKILL_LIST_UPDATE" or "TRADE_SKILL_UPDATE"] = "RecipesChanged",
+	-- A better rank may have been learned: read the recipes again next time
+	NEW_RECIPE_LEARNED = "ForgetRecipes",
+	TRAINER_CLOSED = "ForgetRecipes",
+}
 
-function Hemlock:GetMaxPoisonRank(poisonName)
-	local ranks = {}
-	-- TradeSkillFilterDropDown:SetChecked(false)
-	poisonName = gsub(poisonName, "%-", "%%%-")
-	for i = 1, GetNumTradeSkills() do
-		local name, type = GetTradeSkillInfo(i)
-		if type ~= "header" then
-			if strfind(name, poisonName, 1) then
-				tinsert(ranks, {name, i})
-			end
-		end
+local eventFrame = CreateFrame("Frame")
+eventFrame:RegisterEvent("ADDON_LOADED")
+eventFrame:SetScript("OnEvent", function(frame, event, name)
+	if event ~= "ADDON_LOADED" then
+		Hemlock[events[event]](Hemlock)
+	elseif name == addonName then
+		frame:UnregisterEvent("ADDON_LOADED")
+		Hemlock:Initialize()
+		for other in pairs(events) do frame:RegisterEvent(other) end
 	end
-	-- 20 is way more than we need, but eh.
-	local rankStrings = {"XX", "XIX", "XVIII", "XVII", "XVI", "XV", "XIV", "XIII", "XII", "XI", "X", "IX", "VIII", "VII", "VI", "V", "IV", "III", "II", "I"}
-	for idx, str in ipairs(rankStrings) do
-		for k, v in ipairs(ranks) do
-			if v[1] == poisonName .. " " .. str then
-				return v[1], v[2]
-			end
-		end
-	end
-	if not ranks[1] then return end -- recipe not learned; bail gracefully instead of erroring
-	return ranks[1][1], ranks[1][2]
-end
-
-function Hemlock:BuyVendorItem(pName, count, countTo)
-	if MerchantFrame:IsVisible() then
-		for i = 1, GetMerchantNumItems() do
-			local name, tex, price, qty, available, usable = GetMerchantItemInfo(i)
-			if name then
-				local itemName, itemLink, itemRarity, itemLevel, itemMinLevel, itemType, itemSubType, itemStackCount, itemEquipLoc, invTexture = GetItemInfo(GetMerchantItemLink(i))
-				if name == pName then
-					local ct = 0
-					if count == nil and countTo ~= nil and GetMerchantItemLink(i) ~= nil then 
-						local pCt = GetItemCount(GetMerchantItemLink(i))
-						ct = pCt - countTo
-					elseif count then
-						ct = count
-					end
-					-- Hemlock:Print("|cff7777ffPlanned:",ct.."x"..itemLink);
-					while ct > 0 do
-						if (ct > itemStackCount) then
-							ctam = itemStackCount
-							-- Hemlock:Print("|cffff7777Buying stack:",ctam.."x".. itemName)
-						else
-							ctam = ct
-							-- Hemlock:Print("|cff77ff77Last items:",ctam.."x".. itemName)
-						end
-						ct = ct - ctam
-						-- Hemlock:Print("Need to buy:",ct.."x".. itemName);
-						BuyMerchantItem(i, ctam)
-					end
-					return ct
-				end
-			end
-		end
-	end
-	return false
-end
-
-function Hemlock:GetNeededPoisons(name, frame)
-	local v = name
-	local amt = self.db.profile.poisonRequirements[name]
-	local poison, skillIndex = self:GetMaxPoisonRank(v)
-	local buyConfirmation = Hemlock.db.profile.options.buyConfirmation
-	local popupText = ""
-	for k,v in pairs(self.buyTable.ConfirmationPopup) do self.buyTable.ConfirmationPopup[k] = nil end
-	self.noMessage = false
-	if not self.claimedReagents[skillIndex] then self.claimedReagents[skillIndex] = {} end
-	if poison then
-		-- local count = GetItemCount(GetTradeSkillItemLink(skillIndex))
-		local count = Hemlock:GetPoisonsInInventory(name)
-		local toMake = math.ceil((amt - count) / GetTradeSkillNumMade(skillIndex))
-		if toMake > 0 then
-			for i = 1, GetTradeSkillNumReagents(skillIndex) do
-				local reagentName, reagentTexture, reagentCount, playerReagentCount = GetTradeSkillReagentInfo(skillIndex, i)
-				local toBuy = (reagentCount * toMake)
-				local need = toBuy
-				for k,v in pairs(self.claimedReagents) do
-					if v[reagentName] and k ~= skillIndex and playerReagentCount < 0 then
-						playerReagentCount = playerReagentCount - v[reagentName]
-					end
-				end
-				toBuy = toBuy - playerReagentCount
-				if toBuy > 0 then
-					self.buyTable.ConfirmationPopup[reagentName] = toBuy
-					self.noMessage = true
-				else
-					self.claimedReagents[skillIndex][reagentName] = need
-				end
-			end
-			if not self.noMessage then
-				for i = 1, GetTradeSkillNumReagents(skillIndex) do
-					local reagentName, reagentTexture, reagentCount, playerReagentCount = GetTradeSkillReagentInfo(skillIndex, i)
-				end
-				DoTradeSkill(skillIndex, toMake)
-				self.claimedReagents[skillIndex] = nil
-				return
-			end
-		else
-			Hemlock:PrintMessage(self:L("skipping", name, amt, count))
-			PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON);
-		end
-	end
-	for rName, rToBuy in pairs(self.buyTable.ConfirmationPopup) do
-		if rName and type(rToBuy) ~= "table" then
-			popupText = popupText .. "\n" .. rName .. "|cffffd200 x " .. rToBuy .. "|r"
-		end
-	end
-	if popupText ~= "" then
-		if buyConfirmation then
-			Hemlock:ConfirmationPopup(popupText,frame,name)
-		else
-			Hemlock:ConfirmationPopupAccepted(frame,name)
-		end
-	end
-end
+end)
 
 function Hemlock:L(str, ...)
-	local s = nil
-	if HemlockLocalization[GetLocale()] and HemlockLocalization[GetLocale()][str] then
-		s = HemlockLocalization[GetLocale()][str]
-	elseif HemlockLocalization["enUS"] and HemlockLocalization["enUS"][str] then
-		s = HemlockLocalization["enUS"][str]
-	else
-		s = "INVALID LOCALIZATION KEY: " .. str
-	end
-	for k,v in pairs({...}) do
-		s = gsub(s, "$S", v, 1)
+	local locale = HemlockLocalization[GetLocale()]
+	local s = (locale and locale[str]) or HemlockLocalization["enUS"][str] or ("INVALID LOCALIZATION KEY: " .. str)
+	for _, v in ipairs({ ... }) do
+		-- "%" is special in a gsub replacement
+		s = s:gsub("$S", (tostring(v):gsub("%%", "%%%%")), 1)
 	end
 	return s
 end
 
--- This really doesn't work very well.
-function Hemlock:ScanPoisons(step)
-	if step == 1 then
-		for i=1,3 do
-			CastSpellByName(self.poisonSpellName)
-			if TradeSkillFrame and TradeSkillFrame:IsVisible() then
-				break
-			end
-		end
-		-- CastSpellByName(self.poisonSpellName) -- this is closing the window...
-		self:Print(self:L("scan_step_1", "[1/3]"))
-		self:ScheduleTimer(function() self:ScanPoisons(2) end, 2)	 
-	end
-	-- TradeSkillFilterDropDown:SetChecked(false)
-	if step == 2 or step == 3 then
-		GameTooltip:SetOwner(UIParent, "ANCHOR_LEFT")
-		for i = 1, GetNumTradeSkills() do
-			local skillName, skillType, numAvailable, isExpanded = GetTradeSkillInfo(i)
-			if skillType ~= "header" then
-				GameTooltip:SetTradeSkillItem(i)
-				local link = GetTradeSkillItemLink(i)
-				GameTooltip:Hide()
-			end
-		end
-		if step == 2 then
-			self:Print(self:L("scan_step_2", "[2/3]"))
-		end
-		-- self:ScheduleEvent(function() self:ScanPoisons(step + 1) end, 2)
-		self:ScheduleTimer(function() self:ScanPoisons(step + 1) end, 2)
-	end
-	if step == 4 then
-		GameTooltip:SetOwner(UIParent, "ANCHOR_LEFT")
-		for i = 1, GetNumTradeSkills() do
-			local skillName, skillType, numAvailable, isExpanded = GetTradeSkillInfo(i)
-			if skillType ~= "header" then
-				GameTooltip:SetTradeSkillItem(i)
-				local link = GetTradeSkillItemLink(i)
-				if link then
-					for n = 1,2 do
-						for j = 1, GetTradeSkillNumReagents(i) do
-							GameTooltip:SetTradeSkillItem(i, j)
-							link = GetTradeSkillReagentItemLink(i, j)
-							GameTooltip:Hide()
-						end
-					end
-				end
-			end
-		end
-		self:Print(self:L("scan_step_3", "[3/3]"))
+function Hemlock:Print(text)
+	if self.db.options.chatMessages then
+		print("|cff33ff99Hemlock|r: " .. text)
 	end
 end
 
-StaticPopupDialogs["HEMLOCK_NOTIFY_NEED_SCAN"] = {
-	text = Hemlock:L("need_scan"),
-	button1 = "YES",
-	button2 = "NO",
+-- Why a click did nothing, in red at the top of the screen like the game's own errors
+function Hemlock:ShowError(text)
+	UIErrorsFrame:AddExternalErrorMessage(text)
+end
+
+--[[*** Amounts ***]]--
+
+local function RequirementTable(item)
+	return item.isPoison and Hemlock.db.poisonRequirements or Hemlock.db.reagentRequirements
+end
+
+function Hemlock:GetRequirement(item)
+	return RequirementTable(item)[item.name] or 0
+end
+
+function Hemlock:SetRequirement(item, amount)
+	RequirementTable(item)[item.name] = amount
+	self:UpdatePanel()
+end
+
+function Hemlock:IsExcluded(item)
+	return self.db.dontUse[item.name] or false
+end
+
+-- Can we make any rank of this poison? recipes: where to look, by default the ones we remember
+function Hemlock:IsLearned(item, recipes)
+	recipes = recipes or self.recipes
+	for _, itemID in ipairs(item.ranks) do
+		if recipes[itemID] then return true end
+	end
+	return false
+end
+
+-- Poisons are learned at level 20
+function Hemlock:CanMakePoisons()
+	return next(self.recipes) ~= nil or Compat.KnowsPoisons()
+end
+
+-- Does this item get a row in the panel? Only when we have learned to make or to use it
+function Hemlock:IsListed(item)
+	if not item.name or self:IsExcluded(item) then return false end
+	if not item.isPoison then
+		return Compat.KnowsSpell(reagentSpells[item.id]) or self:GetRequirement(item) > 0 or self:GetInventory(item) > 0
+	end
+	if self:IsLearned(item) then return true end
+	if not self:CanMakePoisons() then return false end
+	if item.onlyIfKnown then
+		-- Don't lose the row in case the game doesn't tell that we know the recipe
+		return self:GetRequirement(item) > 0 or self:GetInventory(item) > 0
+	end
+	-- We don't know our recipes yet: show them all rather than nothing
+	return not next(self.recipes)
+end
+
+function Hemlock:IsAnythingExcluded()
+	for _, item in ipairs(items) do
+		if item.name and self:IsExcluded(item) then return true end
+	end
+	return false
+end
+
+function Hemlock:SetExcluded(item, excluded)
+	self.db.dontUse[item.name] = excluded or nil
+	if excluded then
+		self:Print(self:L("exclude_message", item.name))
+	end
+	self:UpdatePanel()
+end
+
+function Hemlock:Reset()
+	wipe(self.db.dontUse)
+	self:UpdatePanel()
+end
+
+function Hemlock:GetIcon(item)
+	local alternative = alternativeIcons[item.id]
+	if alternative and self.db.options[alternative.option] then
+		return alternative.icon
+	end
+	return C_Item.GetItemIconByID(item.id)
+end
+
+local ROMAN = { "I", "II", "III", "IV", "V", "VI", "VII" }
+
+-- The rank picked in the menu, nil for the best one. Low ranks are cheaper to make
+function Hemlock:GetRank(item)
+	return self.db.ranks[item.name]
+end
+
+function Hemlock:SetRank(item, rank)
+	self.db.ranks[item.name] = rank
+	self:UpdatePanel()
+end
+
+-- Ranks to offer in the menu: the ones we can craft, or all of them until we have seen the recipes
+function Hemlock:GetRankChoices(item)
+	local choices = {}
+	for rank, itemID in ipairs(item.ranks) do
+		if not next(self.recipes) or self.recipes[itemID] or rank == self:GetRank(item) then
+			tinsert(choices, { rank = rank, text = ROMAN[rank] })
+		end
+	end
+	return choices
+end
+
+-- Name of the item, with the rank that a click crafts: the picked one, or else the best one we know.
+-- No rank is shown for a poison that we can't make yet
+function Hemlock:GetLabel(item)
+	if not item.isPoison or #item.ranks == 1 then return item.name end
+	local rank = self:GetRank(item)
+	if not rank then
+		local best = self:GetRecipe(item)
+		for i, itemID in ipairs(item.ranks) do
+			if itemID == best then rank = i end
+		end
+	end
+	return rank and (item.name .. " (" .. ROMAN[rank] .. ")") or item.name
+end
+
+-- What a click crafts: item ID and recipe of the picked rank, or else of the best one we know.
+-- nil when we don't know the recipe (or haven't seen it yet)
+function Hemlock:GetRecipe(item)
+	local picked = item.ranks[self:GetRank(item) or 0]
+	if picked then
+		if self.recipes[picked] then return picked, self.recipes[picked] end
+		return
+	end
+	for i = #item.ranks, 1, -1 do
+		local itemID = item.ranks[i]
+		if self.recipes[itemID] then return itemID, self.recipes[itemID] end
+	end
+end
+
+function Hemlock:GetInventory(item)
+	if not item.isPoison then
+		return Compat.ItemCount(item.id)
+	end
+	local ranks = item.ranks
+	-- With a picked rank, the other ones in the bags don't replace it
+	local picked = ranks[self:GetRank(item) or 0]
+	if picked then return Compat.ItemCount(picked) end
+	if not self.db.options.countOldRanks then
+		local best = self:GetRecipe(item)
+		if best then return Compat.ItemCount(best) end
+		-- Until the Poisons window has been opened once, the highest rank in the bags is our best guess
+		for i = #ranks, 1, -1 do
+			local count = Compat.ItemCount(ranks[i])
+			if count > 0 then return count end
+		end
+		return 0
+	end
+	local total = 0
+	for _, rank in ipairs(ranks) do total = total + Compat.ItemCount(rank) end
+	return total
+end
+
+--[[*** Vendor ***]]--
+
+function Hemlock:VendorOpened()
+	self.atVendor = true
+	-- We clean the previous buy queue to be safe...
+	wipe(self.queue)
+	self.waitingFor = nil
+	-- Autobuy part
+	for _, item in ipairs(items) do
+		if not item.isPoison and item.name and self.db.autoBuy[item.name] then
+			local toBuy = self:GetRequirement(item) - self:GetInventory(item)
+			if toBuy > 0 and self:FindVendorItem(item.id) then
+				self:Purchase({ [item.id] = toBuy }, true)
+			end
+		end
+	end
+	self:CheckVendor()
+end
+
+-- Called when the mouse button goes down on the panel. Nobody sees the hidden window, so open it already:
+-- the click only comes when the button is released, by then the recipes are there and it can craft.
+-- The game doesn't let us open it any earlier, like when the vendor opens. A window that the player has open is left alone
+function Hemlock:PrepareWindow()
+	if self.atVendor and not Crafting.IsOpen() and self:IsAnythingShort(true) then
+		Crafting.Open()
+	end
+end
+
+-- Also runs on MERCHANT_UPDATE, as the vendor's items can arrive after the window opened
+function Hemlock:CheckVendor()
+	if not self.atVendor then return end
+	if self:FindVendorItem(DEATHWEED) then
+		self:FindRecipes()
+		self:ShowPanel()
+	else
+		self:HidePanel()
+	end
+end
+
+function Hemlock:VendorClosed()
+	self.atVendor = false
+	self.waitingFor = nil
+	wipe(self.queue)
+	StaticPopup_Hide("HEMLOCK_CONFIRMATION")
+	StaticPopup_Hide("HEMLOCK_LAYOUT")
+	self:HidePanel()
+	Crafting.Leave()
+end
+
+function Hemlock:FindVendorItem(itemID)
+	for i = 1, GetMerchantNumItems() do
+		if GetMerchantItemID(i) == itemID then return i end
+	end
+end
+
+-- Returns false when this vendor doesn't sell the item
+function Hemlock:BuyVendorItem(itemID, count)
+	local index = self.atVendor and self:FindVendorItem(itemID)
+	if not index then return false end
+	self.queue[itemID] = (self.queue[itemID] or Compat.ItemCount(itemID)) + count
+	local maxStack = math.max(1, GetMerchantItemMaxStack(index) or 1)
+	while count > 0 do
+		local amount = math.min(count, maxStack)
+		BuyMerchantItem(index, amount)
+		count = count - amount
+	end
+	-- failsafe if the reagents never arrive (full bags, not enough money...)
+	if self.queueTimer then self.queueTimer:Cancel() end
+	self.queueTimer = C_Timer.NewTimer(10, function()
+		wipe(self.queue)
+		self:UpdatePanel()
+	end)
+	self:UpdatePanel()
+	return true
+end
+
+function Hemlock:BagsChanged()
+	for itemID, expected in pairs(self.queue) do
+		if Compat.ItemCount(itemID) >= expected then self.queue[itemID] = nil end
+	end
+	self:UpdatePanel()
+end
+
+-- True while a purchase is on its way to the bags
+function Hemlock:IsBuying()
+	return next(self.queue) ~= nil
+end
+
+--[[*** Restocking ***]]--
+
+-- The game only knows the name and the stack size of an item once it has loaded it, which may not be the case
+-- for what is on another page of the vendor. missing: { [itemID] = count }
+local function WhenLoaded(missing, callback)
+	for itemID in pairs(missing) do
+		if not Compat.ItemName(itemID) then
+			Item:CreateFromItemID(itemID):ContinueOnItemLoad(function() WhenLoaded(missing, callback) end)
+			return
+		end
+	end
+	callback()
+end
+
+-- Is there anything left to buy or to craft?
+function Hemlock:IsAnythingShort(poisonsOnly)
+	for _, item in ipairs(items) do
+		if (item.isPoison or not poisonsOnly) and self:IsListed(item) and self:GetRequirement(item) > self:GetInventory(item) then return true end
+	end
+	return false
+end
+
+--[[ What a click does next, for one row or for all of them (the button at the bottom).
+	The text of the button uses this too, so it always agrees with the click
+	"buy"      something is missing and sold here: missing
+	"craft"    all reagents are there for this poison: item, itemID, recipe, crafts
+	"learn"    we don't know our recipes yet
+	"unsold"   this vendor doesn't have what is missing: missing
+	"unknown"  no recipe for the rank that was picked: item
+	nil        everything is stocked
+]]--
+function Hemlock:GetNextStep(only)
+	local needed, toCraft, unknown = {}, {}, nil
+	for _, item in ipairs(only and { only } or items) do
+		local lacking = self:IsListed(item) and self:GetRequirement(item) - self:GetInventory(item) or 0
+		if lacking > 0 and item.isPoison then
+			local itemID, recipe = self:GetRecipe(item)
+			if recipe then
+				local crafts = math.ceil(lacking / recipe.made)
+				tinsert(toCraft, { item = item, itemID = itemID, recipe = recipe, crafts = crafts })
+				for reagentID, count in pairs(recipe.reagents) do
+					needed[reagentID] = (needed[reagentID] or 0) + count * crafts
+				end
+			elseif not next(self.recipes) then
+				return "learn"
+			else
+				unknown = unknown or item
+			end
+		elseif lacking > 0 then
+			needed[item.id] = self:GetRequirement(item)
+		end
+	end
+
+	local missing = {}
+	for itemID, count in pairs(needed) do
+		local toBuy = count - Compat.ItemCount(itemID)
+		if toBuy > 0 then missing[itemID] = toBuy end
+	end
+	local _, sold = self:GetPrice(missing)
+	if next(sold) then return "buy", { missing = missing } end
+
+	-- What is still missing isn't sold here: craft the poisons that don't need it
+	for _, craft in ipairs(toCraft) do
+		local ready = true
+		for reagentID, count in pairs(craft.recipe.reagents) do
+			if Compat.ItemCount(reagentID) < count * craft.crafts then ready = false end
+		end
+		if ready then return "craft", craft end
+	end
+	if next(missing) then return "unsold", { missing = missing } end
+	if unknown then return "unknown", { item = unknown } end
+end
+
+-- Buys what is missing. When there is nothing left to buy, each click crafts the next poison we are
+-- short of: the game only starts one batch per click.
+-- only: the row that was clicked, nil for all of them.
+-- fromClick: the game only lets us craft as the direct result of a click
+function Hemlock:Restock(only, fromClick)
+	if self:IsBuying() then return end
+	local open = Crafting.Recipes()
+	local isOpen = self:IsPoisonsOpen(open)
+	if isOpen then self:SaveRecipes(open) end
+
+	local step, data = self:GetNextStep(only)
+	-- A single row can still buy during a batch
+	if Crafting.IsBusy() and (not only or step == "craft") then return end
+	if step == "buy" then
+		self:Purchase(data.missing, only and not only.isPoison)
+	elseif step == "craft" and isOpen then
+		if fromClick then Crafting.Craft(data.itemID, data.recipe, data.crafts) end
+	elseif step == "craft" or (step == "learn" and not isOpen) then
+		self.waitingFor = only or "all"
+		Crafting.Open()
+	elseif step == "unsold" then
+		WhenLoaded(data.missing, function()
+			for itemID, count in pairs(data.missing) do
+				self:ShowError(self:L("unableToBuy", count, Compat.ItemName(itemID)))
+			end
+		end)
+	elseif step == "unknown" then
+		self:ShowError(self:L("no_recipe", self:GetLabel(data.item)))
+	end
+end
+
+-- First time at a poison vendor: ask the game which poisons we can make.
+-- When it doesn't tell, the first click on a poison opens the Poisons window to read them
+function Hemlock:FindRecipes()
+	if next(self.recipes) then return end
+	local recipes = Crafting.Lookup()
+	if next(recipes) then self:SaveRecipes(recipes) end
+end
+
+function Hemlock:SaveRecipes(recipes)
+	self.recipes = recipes
+	HemlockDBPC.recipes = recipes
+end
+
+function Hemlock:ForgetRecipes()
+	self:SaveRecipes({})
+	Crafting.ResetSkipped()
+end
+
+-- The game can send a burst of these while the window loads or while crafting: read the list once
+function Hemlock:RecipesChanged()
+	if self.recipesPending then return end
+	self.recipesPending = true
+	C_Timer.After(0.1, function() self:ReadRecipes() end)
+end
+
+function Hemlock:ReadRecipes()
+	self.recipesPending = false
+	local recipes = Crafting.Recipes()
+	-- Another profession is open, or the list is still empty: keep waiting for our recipes
+	if not self:IsPoisonsOpen(recipes) then
+		if recipes and next(recipes) then Crafting.SkipProfession() end
+		if Crafting.IsSkipped() then Crafting.Reveal() end
+		return
+	end
+	self:SaveRecipes(recipes)
+	self:UpdatePanel()
+	local waiting = self.waitingFor
+	if waiting then
+		self.waitingFor = nil
+		self:Restock(waiting ~= "all" and waiting or nil)
+	end
+end
+
+-- openRecipes: what Crafting.Recipes() returned
+function Hemlock:IsPoisonsOpen(openRecipes)
+	if not openRecipes then return false end
+	for _, item in ipairs(items) do
+		if item.isPoison and self:IsLearned(item, openRecipes) then return true end
+	end
+	return false
+end
+
+--[[*** Buying ***]]--
+
+-- What this costs here, and the part of it this vendor sells
+function Hemlock:GetPrice(missing)
+	local price, sold = 0, {}
+	for itemID, count in pairs(missing) do
+		local index = self:FindVendorItem(itemID)
+		if index then
+			local cost, quantity = Compat.MerchantPrice(index)
+			price = price + math.ceil(cost * count / quantity)
+			sold[itemID] = count
+		end
+	end
+	return price, sold
+end
+
+-- Says why and returns false when the money or the bags can't take it
+function Hemlock:CanBuy(missing)
+	local price, sold = self:GetPrice(missing)
+	if price > GetMoney() then
+		self:ShowError(self:L("not_enough_money", C_CurrencyInfo.GetCoinTextureString(price)))
+		return false
+	end
+	local slots = Compat.MissingSlots(sold)
+	if slots > 0 then
+		self:ShowError(self:L("bags_full", slots))
+		return false
+	end
+	return true
+end
+
+-- missing: { [itemID] = count }. onlyReagent: bought for itself, so nothing to confirm or to craft
+function Hemlock:Purchase(missing, onlyReagent)
+	self.nextPurchase = missing
+	WhenLoaded(missing, function()
+		-- The vendor closed, or there was another click in the meantime
+		if not self.atVendor or self.nextPurchase ~= missing then return end
+		self.nextPurchase = nil
+		self:PurchaseLoaded(missing, onlyReagent)
+	end)
+end
+
+function Hemlock:PurchaseLoaded(missing, onlyReagent)
+	if not self:CanBuy(missing) then return end
+	if self.db.options.buyConfirmation and not onlyReagent then
+		self:ConfirmPurchase(missing)
+	else
+		self:BuyMissing(missing, onlyReagent)
+	end
+end
+
+function Hemlock:BuyMissing(missing, onlyReagent)
+	local price = self:GetPrice(missing)
+	local boughtAll = true
+	for itemID, count in pairs(missing) do
+		if not self:BuyVendorItem(itemID, count) then
+			boughtAll = false
+			self:ShowError(self:L("unableToBuy", count, Compat.ItemName(itemID)))
+		end
+	end
+	if price > 0 then
+		self:Print(self:L("total_price", C_CurrencyInfo.GetCoinTextureString(price)))
+	end
+	if boughtAll and not onlyReagent and self:IsAnythingShort(true) then
+		-- Have the window ready, so that the next click crafts
+		if not self:IsPoisonsOpen(Crafting.Recipes()) then Crafting.Open() end
+	end
+end
+
+--[[*** Confirmation popup ***]]--
+
+StaticPopupDialogs["HEMLOCK_CONFIRMATION"] = {
+	text = "|cff55ff55Hemlock|r\n%s",
+	button1 = Hemlock:L("popup_buy"),
+	button2 = Hemlock:L("popup_always"),
+	button3 = CANCEL,
+	-- Each button has its own action. There must be no OnCancel here: the game would run it for
+	-- the second button as well as for Escape, which only closes the popup now
+	selectCallbackByIndex = true,
+	hasMoneyFrame = 1,
+	OnShow = function(dialog, data)
+		MoneyFrame_Update(dialog.MoneyFrame, data.price)
+	end,
+	OnButton1 = function(_, data)
+		Hemlock:BuyMissing(data.missing)
+	end,
+	-- Buy, and don't ask anymore
+	OnButton2 = function(_, data)
+		Hemlock:SetOption("buyConfirmation", false)
+		Hemlock:Print(Hemlock:L("always_message"))
+		Hemlock:BuyMissing(data.missing)
+	end,
+	OnButton3 = function() end,
 	timeout = 0,
-	showAlert = 1,
-	hideOnEscape = 1,
-	OnAccept = function() Hemlock:ScanPoisons(1) end
-};
+	whileDead = true,
+	hideOnEscape = true,
+}
+
+function Hemlock:ConfirmPurchase(missing)
+	local lines = {}
+	for itemID, count in pairs(missing) do
+		tinsert(lines, Compat.ItemName(itemID) .. "|cffffd200 x " .. count .. "|r")
+	end
+	table.sort(lines)
+	StaticPopup_Show("HEMLOCK_CONFIRMATION", "\n" .. table.concat(lines, "\n"), nil,
+		{ missing = missing, price = (self:GetPrice(missing)) })
+end
+
+--[[*** Which layout? ***
+	Asked once, the first time there are poisons to show. The question stays open while the player
+	tries both: the panel next to the vendor changes right away
+]]--
+local function TryLayout(detailed)
+	return function()
+		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)	-- popups only make a sound when they open or close
+		Hemlock:SetOption("detailedMode", detailed)
+		return true	-- keeps the popup open
+	end
+end
+
+StaticPopupDialogs["HEMLOCK_LAYOUT"] = {
+	text = "|cff55ff55Hemlock|r\n\n" .. Hemlock:L("layout_question"),
+	button1 = Hemlock:L("layout_compact"),
+	button2 = Hemlock:L("layout_detailed"),
+	extraButton = OKAY,	-- on its own line, below the other two
+	selectCallbackByIndex = true,
+	OnButton1 = TryLayout(false),
+	OnButton2 = TryLayout(true),
+	OnExtraButton = function() end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+}
+
+function Hemlock:AskLayout()
+	if not HemlockDBPC.layoutAsked and StaticPopup_Show("HEMLOCK_LAYOUT") then
+		HemlockDBPC.layoutAsked = true
+	end
+end
+
+--[[*** /hemlock reset ***
+	Forgets everything that was saved for this character, as if Hemlock had just been installed
+]]--
+StaticPopupDialogs["HEMLOCK_RESET"] = {
+	text = "|cff55ff55Hemlock|r\n\n" .. Hemlock:L("reset_question"),
+	button1 = YES,
+	button2 = NO,
+	OnAccept = function()
+		HemlockDBPC = nil
+		ReloadUI()
+	end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+	showAlert = true,
+}
