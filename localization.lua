@@ -50,6 +50,7 @@ HemlockLocalization = {
 		["layout_detailed"]		= "Detailed",
 		["layout_compact"]		= "Compact",
 		["reset_question"]		= "Reset Hemlock for this character?\nYour amounts and options will be erased, and the interface will reload.",
+		["fork_warning"]		= "Hemlock and Hemlock Forever are both enabled and are incompatible.\n\nPlease disable one of them in the AddOns list.",
 		["always_message"]		= "Hemlock now buys without asking. You can change this in the game options.",
 	},
 	["deDE"] = {
@@ -102,6 +103,7 @@ HemlockLocalization = {
 		["layout_detailed"]		= "Detailliert",
 		["layout_compact"]		= "Kompakt",
 		["reset_question"]		= "Hemlock für diesen Charakter zurücksetzen?\nEure Mengen und Optionen werden gelöscht und das Interface wird neu geladen.",
+		["fork_warning"]		= "Hemlock und Hemlock Forever sind beide aktiviert und nicht miteinander kompatibel.\n\nBitte deaktiviert eines von beiden in der AddOn-Liste.",
 		["always_message"]		= "Hemlock kauft jetzt ohne Nachfrage. Das könnt Ihr in den Spieloptionen ändern.",
 	},
 	["frFR"] = {
@@ -154,6 +156,7 @@ HemlockLocalization = {
 		["layout_detailed"]		= "Détaillé",
 		["layout_compact"]		= "Compact",
 		["reset_question"]		= "Réinitialiser Hemlock pour ce personnage ?\nVos quantités et vos options seront effacées, et l'interface sera rechargée.",
+		["fork_warning"]		= "Hemlock et Hemlock Forever sont tous les deux activés et sont incompatibles.\n\nVeuillez désactiver l'un des deux dans la liste des AddOns.",
 		["always_message"]		= "Hemlock achète maintenant sans demander. Vous pouvez changer cela dans les options du jeu.",
 	},
 	["koKR"] = {
@@ -206,6 +209,7 @@ HemlockLocalization = {
 		["layout_detailed"]		= "자세히",
 		["layout_compact"]		= "간단히",
 		["reset_question"]		= "이 캐릭터의 Hemlock을 초기화하시겠습니까?\n수량과 설정이 지워지고 인터페이스를 다시 불러옵니다.",
+		["fork_warning"]		= "Hemlock과 Hemlock Forever가 모두 활성화되어 있으며 서로 호환되지 않습니다.\n\n애드온 목록에서 둘 중 하나를 비활성화하세요.",
 		["always_message"]		= "이제 Hemlock이 확인 없이 구입합니다. 게임 설정에서 변경할 수 있습니다.",
 	},
 	["zhCN"] = {
@@ -258,6 +262,7 @@ HemlockLocalization = {
 		["layout_detailed"]		= "详细",
 		["layout_compact"]		= "紧凑",
 		["reset_question"]		= "要重置此角色的Hemlock吗？\n您的数量和选项将被清除，并重新加载界面。",
+		["fork_warning"]		= "Hemlock和Hemlock Forever均已启用，且互不兼容。\n\n请在插件列表中禁用其中一个。",
 		["always_message"]		= "Hemlock现在会直接购买，不再询问。可以在游戏选项中更改。",
 	},
 	["zhTW"] = {
@@ -310,6 +315,7 @@ HemlockLocalization = {
 		["layout_detailed"]		= "詳細",
 		["layout_compact"]		= "精簡",
 		["reset_question"]		= "要重置此角色的Hemlock嗎？\n您的數量和選項將被清除，並重新載入介面。",
+		["fork_warning"]		= "Hemlock和Hemlock Forever均已啟用，且互不相容。\n\n請在插件列表中停用其中一個。",
 		["always_message"]		= "Hemlock現在會直接購買，不再詢問。可以在遊戲選項中變更。",
 	},
 }

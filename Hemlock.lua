@@ -87,6 +87,8 @@ end
 -- Same layout as the previous versions, which saved through AceDB, so nobody loses their settings
 local function LoadSettings()
 	HemlockDBPC = HemlockDBPC or {}
+	-- Hemlock Forever was turned on too the last time: these are ours
+	HemlockDBPC = HemlockDBPC.hemlockSettings or HemlockDBPC
 	local saved = HemlockDBPC
 	local key = saved.profileKeys and select(2, next(saved.profileKeys)) or "Default"
 	saved.profiles = saved.profiles or {}
@@ -155,15 +157,29 @@ local events = {
 	TRAINER_CLOSED = "ForgetRecipes",
 }
 
+-- A copy of Hemlock by someone else, with the same global names. It loads after us and replaces them
+local FORK = "HemlockForever"
+local ownSettings
+
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("ADDON_LOADED")
+eventFrame:RegisterEvent("PLAYER_LOGIN")
 eventFrame:SetScript("OnEvent", function(frame, event, name)
-	if event ~= "ADDON_LOADED" then
+	if event == "PLAYER_LOGIN" then
+		-- All addons are loaded now. With both turned on we do nothing, except for the warning
+		if C_AddOns.IsAddOnLoaded(FORK) then
+			-- Its settings have replaced ours, and the game saves them for both. Keep ours next to them, see LoadSettings
+			if HemlockDBPC ~= ownSettings then HemlockDBPC.hemlockSettings = ownSettings end
+			C_Timer.After(1, function() StaticPopup_Show("HEMLOCK_FORK") end)
+		else
+			for other in pairs(events) do frame:RegisterEvent(other) end
+		end
+	elseif event ~= "ADDON_LOADED" then
 		Hemlock[events[event]](Hemlock)
 	elseif name == addonName then
 		frame:UnregisterEvent("ADDON_LOADED")
 		Hemlock:Initialize()
-		for other in pairs(events) do frame:RegisterEvent(other) end
+		ownSettings = HemlockDBPC
 	end
 end)
 
@@ -781,6 +797,16 @@ function Hemlock:AskLayout()
 	HemlockDBPC.layoutAsked = true
 	self:SkinPopup(popup)
 end
+
+-- Hemlock Forever is turned on too. We only say it: which one to turn off is up to the player
+StaticPopupDialogs["HEMLOCK_FORK"] = {
+	text = "|cff55ff55Hemlock|r\n\n" .. Hemlock:L("fork_warning"),
+	button1 = OKAY,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+	showAlert = true,
+}
 
 --[[*** /hemlock reset ***
 	Forgets everything that was saved for this character, as if Hemlock had just been installed
