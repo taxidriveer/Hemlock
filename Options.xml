@@ -1,6 +1,6 @@
 <Ui xmlns="http://www.blizzard.com/wow/ui/">
-	<!-- Row of the options page where you click the icon you want, see HemlockIconChoiceMixin in Options.lua -->
-	<Frame name="HemlockIconChoiceTemplate" inherits="SettingsListElementTemplate" mixin="HemlockIconChoiceMixin" virtual="true">
+	<!-- Row of the options page to hide poisons or show them again, see HemlockVisibleButtonsMixin in Options.lua -->
+	<Frame name="HemlockVisibleButtonsTemplate" inherits="SettingsListElementTemplate" mixin="HemlockVisibleButtonsMixin" virtual="true">
 		<Size x="280" y="34"/>
 		<Scripts>
 			<OnLoad method="OnLoad"/>

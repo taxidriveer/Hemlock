@@ -1,5 +1,21 @@
 # Hemlock changelog
 
+## 2.1 (2026-12-28)
+
+### New
+
+- Automatic buying for all poisons and reagents: right-click the "Buy all" button to turn it on.
+- ElvUI compatibility.
+- Show or hide each poison from the game options.
+
+### Changed
+
+- The choice of another icon for Crippling Poison is gone.
+
+### Fixed
+
+- The "Buy all" button came back for a moment after crafting a poison.
+
 ## 2.0 (2026-12-28)
 
 Hemlock now supports WoW Forever and Burning Crusade Classic, as well as Classic Era.

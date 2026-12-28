@@ -39,13 +39,6 @@ local rarePoisons = {
 	{ 217347 },		-- Atrophic
 }
 
--- Another icon for poisons that look alike. Not on Forever, which always uses the game's own
-local alternativeIcons = Compat.isModern and {} or {
-	[10918] = { option = "alternativeWoundPoisonIcon", icon = 134197 },
-	[3775] = { option = "alternativeCripplingPoisonIcon", icon = 134799 },
-}
-ns.alternativeIcons = alternativeIcons
-
 -- Flash powder. Don't need anything else right now: the tooltip calls it "powder" (clicktobuy_reagent).
 local reagents = { 5140 }
 
@@ -57,6 +50,9 @@ local reagentSpells = {
 -- A vendor who sells Deathweed is a poison vendor. Yay for locale-agnostic code!
 local DEATHWEED = 5173
 
+-- Automatic buying asks first when it costs more than this, in copper: 10 gold.
+local AUTO_BUY_LIMIT = 10 * 100 * 100
+
 --[[*** End Configuration ***]]--
 
 Hemlock = {}
@@ -64,8 +60,7 @@ Hemlock = {}
 -- Default value of each option
 local defaultOptions = {
 	buyConfirmation = true,
-	alternativeWoundPoisonIcon = false,
-	alternativeCripplingPoisonIcon = false,
+	autoBuy = false,	-- also in the menu of the button at the bottom
 	countOldRanks = true,
 	detailedMode = false,
 	chatMessages = true,
@@ -97,9 +92,11 @@ local function LoadSettings()
 	saved.profiles = saved.profiles or {}
 	saved.profiles[key] = saved.profiles[key] or {}
 	local db = saved.profiles[key]
-	for _, name in ipairs({ "poisonRequirements", "reagentRequirements", "autoBuy", "dontUse", "ranks", "options" }) do
+	for _, name in ipairs({ "poisonRequirements", "reagentRequirements", "dontUse", "ranks", "options" }) do
 		db[name] = db[name] or {}
 	end
+	db.autoBuy = nil	-- only for the powder until 2.1. Now it is one option for everything, so the player has to choose
+	db.options.alternativeWoundPoisonIcon, db.options.alternativeCripplingPoisonIcon = nil, nil	-- removed in 2.1
 	db.options.smartPoisonCount = nil	-- removed in 2.0.0, the stock bar replaces it
 	-- "Ignore Lower Ranks" was turned around in 2.0.0
 	if db.options.ignoreLowerRankPoisons ~= nil then
@@ -224,9 +221,14 @@ function Hemlock:CanMakePoisons()
 	return next(self.recipes) ~= nil or Compat.KnowsPoisons()
 end
 
--- Does this item get a row in the panel? Only when we have learned to make or to use it
+-- Does this item get a row in the panel?
 function Hemlock:IsListed(item)
-	if not item.name or self:IsExcluded(item) then return false end
+	return self:IsAvailable(item) and not self:IsExcluded(item)
+end
+
+-- Can it get one, unless the player hides it? Only when we have learned to make or to use it
+function Hemlock:IsAvailable(item)
+	if not item.name then return false end
 	if not item.isPoison then
 		return Compat.KnowsSpell(reagentSpells[item.id]) or self:GetRequirement(item) > 0 or self:GetInventory(item) > 0
 	end
@@ -247,9 +249,10 @@ function Hemlock:IsAnythingExcluded()
 	return false
 end
 
-function Hemlock:SetExcluded(item, excluded)
+-- fromOptions: no need to say where to find it again
+function Hemlock:SetExcluded(item, excluded, fromOptions)
 	self.db.dontUse[item.name] = excluded or nil
-	if excluded then
+	if excluded and not fromOptions then
 		self:Print(self:L("exclude_message", item.name))
 	end
 	self:UpdatePanel()
@@ -261,10 +264,6 @@ function Hemlock:Reset()
 end
 
 function Hemlock:GetIcon(item)
-	local alternative = alternativeIcons[item.id]
-	if alternative and self.db.options[alternative.option] then
-		return alternative.icon
-	end
 	return C_Item.GetItemIconByID(item.id)
 end
 
@@ -349,16 +348,35 @@ function Hemlock:VendorOpened()
 	-- We clean the previous buy queue to be safe...
 	wipe(self.queue)
 	self.waitingFor = nil
-	-- Autobuy part
-	for _, item in ipairs(items) do
-		if not item.isPoison and item.name and self.db.autoBuy[item.name] then
-			local toBuy = self:GetRequirement(item) - self:GetInventory(item)
-			if toBuy > 0 and self:FindVendorItem(item.id) then
-				self:Purchase({ [item.id] = toBuy }, true)
-			end
-		end
-	end
+	self.autoBuyPending = true
 	self:CheckVendor()
+end
+
+-- Did the game send everything this vendor sells?
+local function IsVendorLoaded()
+	local count = GetMerchantNumItems()
+	for i = 1, count do
+		if not GetMerchantItemID(i) then return false end
+	end
+	return count > 0
+end
+
+-- The first click on the button at the bottom, done by itself once per visit. An option, off by default
+function Hemlock:AutoBuy()
+	if not self.autoBuyPending or not IsVendorLoaded() then return end
+	self.autoBuyPending = false
+	-- Only at a poison vendor: many others sell vials
+	if not self.db.options.autoBuy or not self:FindVendorItem(DEATHWEED) then return end
+	local step, data = self:GetNextStep()
+	if step == "buy" then
+		-- Nobody clicked, so nothing to say about what isn't sold here
+		local _, sold = self:GetPrice(data.missing)
+		self:Purchase(sold, true)
+	end
+end
+
+function Hemlock:GetAutoBuyLimit()
+	return C_CurrencyInfo.GetCoinTextureString(AUTO_BUY_LIMIT)
 end
 
 -- Called when the mouse button goes down on the panel. Nobody sees the hidden window, so open it already:
@@ -379,6 +397,7 @@ function Hemlock:CheckVendor()
 	else
 		self:HidePanel()
 	end
+	self:AutoBuy()
 end
 
 function Hemlock:VendorClosed()
@@ -386,6 +405,7 @@ function Hemlock:VendorClosed()
 	self.waitingFor = nil
 	wipe(self.queue)
 	StaticPopup_Hide("HEMLOCK_CONFIRMATION")
+	StaticPopup_Hide("HEMLOCK_AUTO_BUY")
 	StaticPopup_Hide("HEMLOCK_LAYOUT")
 	self:HidePanel()
 	Crafting.Leave()
@@ -514,8 +534,8 @@ function Hemlock:Restock(only, fromClick)
 	if isOpen then self:SaveRecipes(open) end
 
 	local step, data = self:GetNextStep(only)
-	-- A single row can still buy during a batch
-	if Crafting.IsBusy() and (not only or step == "craft") then return end
+	-- A single row can still buy during a batch, but not between the reagents that left and the poison that arrives
+	if Crafting.IsBusy() and (not only or step == "craft" or Crafting.IsArriving()) then return end
 	if step == "buy" then
 		self:Purchase(data.missing, only and not only.isPoison)
 	elseif step == "craft" and isOpen then
@@ -617,27 +637,37 @@ function Hemlock:CanBuy(missing)
 	return true
 end
 
--- missing: { [itemID] = count }. onlyReagent: bought for itself, so nothing to confirm or to craft
-function Hemlock:Purchase(missing, onlyReagent)
+-- missing: { [itemID] = count }. buyOnly: don't open the Poisons window after it, because it is only powder or
+-- because nobody clicked. The confirmation popup is not for those either
+function Hemlock:Purchase(missing, buyOnly)
 	self.nextPurchase = missing
 	WhenLoaded(missing, function()
 		-- The vendor closed, or there was another click in the meantime
 		if not self.atVendor or self.nextPurchase ~= missing then return end
 		self.nextPurchase = nil
-		self:PurchaseLoaded(missing, onlyReagent)
+		self:PurchaseLoaded(missing, buyOnly)
 	end)
 end
 
-function Hemlock:PurchaseLoaded(missing, onlyReagent)
+function Hemlock:PurchaseLoaded(missing, buyOnly)
+	-- A click while the question is still open replaces it, or both could buy the same
+	StaticPopup_Hide("HEMLOCK_AUTO_BUY")
 	if not self:CanBuy(missing) then return end
-	if self.db.options.buyConfirmation and not onlyReagent then
-		self:ConfirmPurchase(missing)
+	local ask
+	if self.db.options.autoBuy then
+		-- The same rule for a click: the player lets us spend up to the limit anyway
+		ask = self:GetPrice(missing) > AUTO_BUY_LIMIT
 	else
-		self:BuyMissing(missing, onlyReagent)
+		ask = self.db.options.buyConfirmation and not buyOnly
+	end
+	if ask then
+		self:ConfirmPurchase(missing, buyOnly)
+	else
+		self:BuyMissing(missing, buyOnly)
 	end
 end
 
-function Hemlock:BuyMissing(missing, onlyReagent)
+function Hemlock:BuyMissing(missing, buyOnly)
 	local price = self:GetPrice(missing)
 	local boughtAll = true
 	for itemID, count in pairs(missing) do
@@ -649,7 +679,7 @@ function Hemlock:BuyMissing(missing, onlyReagent)
 	if price > 0 then
 		self:Print(self:L("total_price", C_CurrencyInfo.GetCoinTextureString(price)))
 	end
-	if boughtAll and not onlyReagent and self:IsAnythingShort(true) then
+	if boughtAll and not buyOnly and self:IsAnythingShort(true) then
 		-- Have the window ready, so that the next click crafts
 		if not self:IsPoisonsOpen(Crafting.Recipes()) then Crafting.Open() end
 	end
@@ -684,14 +714,38 @@ StaticPopupDialogs["HEMLOCK_CONFIRMATION"] = {
 	hideOnEscape = true,
 }
 
-function Hemlock:ConfirmPurchase(missing)
+-- While automatic buying is on: without "Always buy", because expensive purchases always ask
+StaticPopupDialogs["HEMLOCK_AUTO_BUY"] = {
+	text = "|cff55ff55Hemlock|r\n%s",
+	button1 = Hemlock:L("popup_buy"),
+	button2 = CANCEL,
+	selectCallbackByIndex = true,
+	hasMoneyFrame = 1,
+	OnShow = StaticPopupDialogs["HEMLOCK_CONFIRMATION"].OnShow,
+	OnButton1 = function(_, data)
+		Hemlock:BuyMissing(data.missing, data.buyOnly)
+	end,
+	OnButton2 = function() end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+	showAlert = true,
+}
+
+function Hemlock:ConfirmPurchase(missing, buyOnly)
 	local lines = {}
 	for itemID, count in pairs(missing) do
 		tinsert(lines, Compat.ItemName(itemID) .. "|cffffd200 x " .. count .. "|r")
 	end
 	table.sort(lines)
-	StaticPopup_Show("HEMLOCK_CONFIRMATION", "\n" .. table.concat(lines, "\n"), nil,
-		{ missing = missing, price = (self:GetPrice(missing)) })
+	local text = "\n" .. table.concat(lines, "\n")
+	local automatic = self.db.options.autoBuy
+	if automatic then
+		-- Why it asks, although the player turned on automatic buying
+		text = "\n" .. self:L("auto_buy_threshold", self:GetAutoBuyLimit()) .. "\n" .. text
+	end
+	StaticPopup_Show(automatic and "HEMLOCK_AUTO_BUY" or "HEMLOCK_CONFIRMATION", text, nil,
+		{ missing = missing, buyOnly = buyOnly, price = (self:GetPrice(missing)) })
 end
 
 --[[*** Which layout? ***
@@ -721,9 +775,11 @@ StaticPopupDialogs["HEMLOCK_LAYOUT"] = {
 }
 
 function Hemlock:AskLayout()
-	if not HemlockDBPC.layoutAsked and StaticPopup_Show("HEMLOCK_LAYOUT") then
-		HemlockDBPC.layoutAsked = true
-	end
+	if HemlockDBPC.layoutAsked then return end
+	local popup = StaticPopup_Show("HEMLOCK_LAYOUT")
+	if not popup then return end
+	HemlockDBPC.layoutAsked = true
+	self:SkinPopup(popup)
 end
 
 --[[*** /hemlock reset ***

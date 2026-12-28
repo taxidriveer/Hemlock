@@ -5,78 +5,90 @@ local _, ns = ...
 local category
 
 local order = {
+	"autoBuy",
 	"buyConfirmation",
 	"countOldRanks",
 	"detailedMode",
 	"chatMessages",
-	"alternativeWoundPoisonIcon",
-	"alternativeCripplingPoisonIcon",
 }
-
--- The options that choose between two icons: [option] = { icon when off, icon when on }
-local iconChoices = {}
-for itemID, alternative in pairs(ns.alternativeIcons) do
-	iconChoices[alternative.option] = { C_Item.GetItemIconByID(itemID), alternative.icon }
-end
 
 local function Variable(option)
 	return "HEMLOCK_" .. option
 end
 
---[[*** Icon choice row ***
-	Both icons side by side, the one in use is lit. The template is in Options.xml
+--[[*** Visible buttons row ***
+	Everything that can be in the panel. What is hidden is grey, a click hides it or shows it again.
+	The template is in Options.xml
 ]]--
-HemlockIconChoiceMixin = {}
+HemlockVisibleButtonsMixin = {}
 
-local ICON_SIZE, ICON_GAP = 28, 10
+local ICON_SIZE, ICON_GAP = 28, 6
+local visibleRow	-- while the options page shows it
 
-function HemlockIconChoiceMixin:OnLoad()
+function HemlockVisibleButtonsMixin:OnLoad()
 	SettingsListElementMixin.OnLoad(self)
 	self.buttons = {}
-	for i = 1, 2 do
-		local button = CreateFrame("Button", nil, self)
-		button:SetSize(ICON_SIZE, ICON_SIZE)
-		-- Lined up with the checkboxes of the other options
-		button:SetPoint("LEFT", self, "CENTER", -78 + (i - 1) * (ICON_SIZE + ICON_GAP), 0)
-		button.icon = button:CreateTexture(nil, "ARTWORK")
-		button.icon:SetAllPoints()
-		button.selected = button:CreateTexture(nil, "OVERLAY")
-		button.selected:SetAllPoints()
-		button.selected:SetTexture("Interface\\Buttons\\CheckButtonHilight")
-		button.selected:SetBlendMode("ADD")
-		button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
-		button:SetScript("OnClick", function()
-			PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
-			self.data.setting:SetValue(i == 2)
-		end)
-		self.buttons[i] = button
-	end
 end
 
-function HemlockIconChoiceMixin:Init(initializer)
+function HemlockVisibleButtonsMixin:Init(initializer)
 	SettingsListElementMixin.Init(self, initializer)
-	for i, button in ipairs(self.buttons) do
-		button.icon:SetTexture(self.data.options[i])
-	end
-	-- Also follows the "Defaults" button
-	self.cbrHandles:SetOnValueChangedCallback(self.data.setting:GetVariable(), self.Refresh, self)
+	visibleRow = self
 	self:Refresh()
 end
 
-function HemlockIconChoiceMixin:Refresh()
-	local current = self.data.setting:GetValue() and 2 or 1
-	for i, button in ipairs(self.buttons) do
-		button.selected:SetShown(i == current)
-		button.icon:SetDesaturated(i ~= current)
-		button.icon:SetAlpha(i == current and 1 or 0.5)
-	end
+function HemlockVisibleButtonsMixin:Release()
+	SettingsListElementMixin.Release(self)
+	if visibleRow == self then visibleRow = nil end
 end
 
--- An icon choice needs two different icons to choose from
-local function IsUseful(option)
-	if not option:find("^alternative") then return true end
-	local icons = iconChoices[option]
-	return icons ~= nil and icons[1] ~= icons[2]
+local function ShowIconTooltip(button)
+	GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+	GameTooltip:SetText(button.item.name, 1, 1, 1)
+	GameTooltip:AddLine(Hemlock:L(Hemlock:IsExcluded(button.item) and "clicktoshow" or "clicktohide"))
+	GameTooltip:Show()
+end
+
+local function CreateIcon(row, index)
+	local button = CreateFrame("Button", nil, row)
+	button:SetSize(ICON_SIZE, ICON_SIZE)
+	-- Lined up with the checkboxes of the other options
+	button:SetPoint("LEFT", row, "CENTER", -78 + (index - 1) * (ICON_SIZE + ICON_GAP), 0)
+	button.icon = button:CreateTexture(nil, "ARTWORK")
+	button.icon:SetAllPoints()
+	button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+	button:SetScript("OnEnter", ShowIconTooltip)
+	button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	button:SetScript("OnClick", function(self)
+		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+		Hemlock:SetExcluded(self.item, not Hemlock:IsExcluded(self.item), true)
+	end)
+	return button
+end
+
+function HemlockVisibleButtonsMixin:Refresh()
+	local count = 0
+	for _, item in ipairs(Hemlock.items) do
+		if Hemlock:IsAvailable(item) then
+			count = count + 1
+			local button = self.buttons[count]
+			if not button then
+				button = CreateIcon(self, count)
+				self.buttons[count] = button
+			end
+			button.item = item
+			button.icon:SetTexture(Hemlock:GetIcon(item))
+			local hidden = Hemlock:IsExcluded(item)
+			button.icon:SetDesaturated(hidden)
+			button.icon:SetAlpha(hidden and 0.5 or 1)
+			button:Show()
+			if GameTooltip:IsOwned(button) then ShowIconTooltip(button) end
+		end
+	end
+	for i = count + 1, #self.buttons do self.buttons[i]:Hide() end
+end
+
+function Hemlock:UpdateVisibleButtons()
+	if visibleRow then visibleRow:Refresh() end
 end
 
 function Hemlock:RegisterSettings()
@@ -84,7 +96,7 @@ function Hemlock:RegisterSettings()
 	category, layout = Settings.RegisterVerticalLayoutCategory("Hemlock")
 	local options = self.db.options
 
-	for _, option in ipairs(order) do if IsUseful(option) then
+	for _, option in ipairs(order) do
 		local default = ns.defaultOptions[option]
 		local setting = Settings.RegisterProxySetting(category, Variable(option), Settings.VarType.Boolean,
 			self:L("option_" .. option), default,
@@ -93,24 +105,20 @@ function Hemlock:RegisterSettings()
 				options[option] = value
 				self:UpdatePanel()
 			end)
-		local tooltip = self:L("option_" .. option .. "_desc")
-		if iconChoices[option] then
-			layout:AddInitializer(Settings.CreateControlInitializer("HemlockIconChoiceTemplate", setting, iconChoices[option], tooltip))
-		else
-			Settings.CreateCheckbox(category, setting, tooltip)
-		end
-	end end
+		-- The amount is only in the text of autoBuy
+		Settings.CreateCheckbox(category, setting, self:L("option_" .. option .. "_desc", self:GetAutoBuyLimit()))
+	end
 
-	-- Not in the search of the options: its search words would be stored by us instead of by the game, and
-	-- reading them blocks the protected parts of the game's own options that are found together with it
-	local searchable = false
-	layout:AddInitializer(CreateSettingsButtonInitializer(self:L("option_reset_tooltip_title"), self:L("option_reset_button"),
-		function() self:Reset() end, self:L("option_reset_tooltip_desc"), searchable))
+	-- Made with CreateElementInitializer, a row has no search words, so it is not in the search of the options. What we
+	-- store in a row ourselves (like search words) blocks the protected parts of the game's own options when the
+	-- search reads it. The same goes for AddShownPredicate, the search runs it for every row
+	layout:AddInitializer(Settings.CreateElementInitializer("HemlockVisibleButtonsTemplate",
+		{ name = self:L("option_visible"), tooltip = self:L("option_visible_desc") }))
 
 	Settings.RegisterAddOnCategory(category)
 end
 
--- For the popup: also refreshes the options page if it is open
+-- For the popups and the menu: also refreshes the options page if it is open
 function Hemlock:SetOption(option, value)
 	self.db.options[option] = value
 	Settings.NotifyUpdate(Variable(option))

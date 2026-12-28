@@ -140,13 +140,13 @@ end
 
 -- The last poison only reaches the bags a moment after its cast, even after the reagents are gone from them:
 -- a click in between would craft one too many. If it never comes (interrupted), go on after a second
-local function IsArriving()
+function Crafting.IsArriving()
 	return GetTime() - castEndedAt < 1 and expected.itemID ~= nil and Compat.ItemCount(expected.itemID) < expected.count
 end
 
 -- Is a batch running? The cast only starts a moment after the click
 function Crafting.IsBusy()
-	return UnitCastingInfo("player") ~= nil or GetTime() - craftedAt < 0.5 or IsArriving()
+	return UnitCastingInfo("player") ~= nil or GetTime() - craftedAt < 0.5 or Crafting.IsArriving()
 		or (isModern and C_TradeSkillUI.GetRemainingRecasts() or GetTradeskillRepeatCount() - 1) > 0
 end
 

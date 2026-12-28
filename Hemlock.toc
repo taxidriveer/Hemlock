@@ -1,5 +1,5 @@
 ## Interface: 11509, 16001, 20506
-## Version: 2.0
+## Version: 2.1
 ## Title: Hemlock
 ## Notes: Minimalistic addon to automate poison buying and creation
 ## Author: Antiarc, Grome
@@ -11,6 +11,7 @@
 localization.lua
 Compat.lua
 Hemlock.lua
+ElvUI.lua
 Panel.lua
 Options.lua
 Options.xml

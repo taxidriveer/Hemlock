@@ -12,21 +12,22 @@ local MIN_WIDTH, MAX_WIDTH = 224, 300
 local NAME_MARGIN = 81	-- everything on a row that is not the name: borders, icon, padding
 local ROW_HEIGHT = 44
 local ROW_GAP = 2
+local BUTTON_HEIGHT = 22
 local INSET_TOP, INSET_BOTTOM = 26, 30
 local INSET_PADDING = 6
+local INSET_LEFT = 10	-- the metal is thicker on that side
 local NOTE_MARGIN = 10	-- above and below the text that replaces the poisons
 local MENU_OFFSET = 14	-- from the right side of a row to just outside of the panel
 local BUTTON_OFFSET = 10	-- the same place, from the button at the bottom
 local COMPACT_OFFSET = 8	-- the same place, for both in the compact mode
 local TITLE_OFFSET = 28	-- the same place, from the title
+local MENU_TOOLTIP_OFFSET = 12	-- from a line of a menu to just outside of the menu
 local GAP = 8	-- between the vendor window and the panel
 
 -- Compact mode: a column of icons and the button, attached to the vendor window.
--- From left to right: 2 free, the icon (37), 2 free, the metal border. That one is thinner on Classic
+-- From left to right: some room, the icon (37), some room, the metal border. That one is thinner on Classic
 local COMPACT_BORDER, COMPACT_PADDING = Compat.isModern and 6 or 2, 2
-local COMPACT_WIDTH, COMPACT_ROW_HEIGHT = 41 + COMPACT_BORDER, 37
-local COMPACT_ROW_LEFT = -2	-- the icon is 4 further
-local COMPACT_BUTTON = 26	-- the button, with some room above and below
+local COMPACT_ROW_HEIGHT = 37	-- the icon
 local COMPACT_TOP = Compat.isModern and 30 or 24	-- the metal lies just below the title bar of the vendor
 local ICON_BUY = "coin-gold"	-- atlas
 -- The part of the picture that has the hammer, without its frame and the grey shadow below the top
@@ -47,6 +48,7 @@ local MAX_AMOUNT, AMOUNT_STEP = 100, 5
 
 local panel
 local rows = {}
+local skin	-- the look of ElvUI, only for players who have it. See ElvUI.lua
 local compact = false	-- how the panel looks right now, see SetCompact
 
 -- Masque can change the look of the icons. Only used when the player has it, see RegisterMasque
@@ -57,6 +59,15 @@ function Hemlock:RegisterMasque()
 	if not lib then return end
 	masque = lib:Group("Hemlock")
 	masque:RegisterCallback(function() Hemlock:UpdatePanel() end, "Disabled")
+end
+
+-- ElvUI changes often: if something is missing there, the player sees the error but Hemlock still works
+local function ApplySkin(part, frame)
+	if skin then xpcall(skin[part], geterrorhandler(), frame) end
+end
+
+function Hemlock:SkinPopup(popup)
+	ApplySkin("Popup", popup)
 end
 
 --[[*** Stock bar ***]]--
@@ -85,6 +96,7 @@ local function CreateStockBar(parent)
 	-- The Classic versions don't have it
 	local holder = CreateFrame("Frame", nil, parent)
 	local bar = CreateFrame("StatusBar", nil, holder)
+	holder.statusBar = bar
 	bar:SetPoint("LEFT", 6, 0)
 	bar:SetPoint("RIGHT", -6, 0)
 	bar:SetHeight(13)
@@ -133,6 +145,7 @@ local function InitAmountSlider(frame, item)
 	local slider = frame.Amount
 	if not slider.hooked then
 		slider.hooked = true
+		ApplySkin("Slider", slider)
 		slider:RegisterCallback(MinimalSliderWithSteppersMixin.Event.OnValueChanged, function(_, value)
 			if not slider.item then return end
 			local amount = math.floor(value + 0.5)
@@ -150,6 +163,25 @@ local function InitAmountSlider(frame, item)
 	slider:Init(amount, 0, MAX_AMOUNT, MAX_AMOUNT / AMOUNT_STEP)
 	slider:ShowAmount(amount)
 	slider.item = item
+end
+
+-- The menus of the Classic versions only show the check, and nothing at all while it is off.
+-- Same size as the check, so that the row doesn't grow
+local function AddCheckboxSquare(frame)
+	local check = frame.leftTexture1
+	if not check then return end
+	local square = frame:AttachTexture()
+	square:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
+	square:SetAllPoints(check)
+	local layer, level = check:GetDrawLayer()
+	square:SetDrawLayer(layer, level - 1)
+end
+
+-- A menu opens at the mouse, over the bars. Put it next to the panel instead, level with what was clicked
+local function PlaceMenu(menu, frame, offset)
+	if not menu then return end
+	menu:ClearAllPoints()
+	menu:SetPoint("TOPLEFT", frame, "TOPRIGHT", compact and COMPACT_OFFSET or offset, 0)
 end
 
 local function OpenMenu(row)
@@ -172,29 +204,38 @@ local function OpenMenu(row)
 			end
 		end
 
-		if not item.isPoison then
-			local autoBuy = Hemlock.db.autoBuy
-			root:CreateCheckbox(Hemlock:L("autobuy"),
-				function() return autoBuy[item.name] or false end,
-				function() autoBuy[item.name] = not autoBuy[item.name] end)
-		end
-
 		root:CreateDivider()
 		root:CreateButton(Hemlock:L("dont_include"), function() Hemlock:SetExcluded(item, true) end)
 	end)
-	-- It opens at the mouse, over the bars. Put it next to the panel instead, level with its row
-	if menu then
-		menu:ClearAllPoints()
-		menu:SetPoint("TOPLEFT", row, "TOPRIGHT", compact and COMPACT_OFFSET or MENU_OFFSET, 0)
-	end
+	PlaceMenu(menu, row, MENU_OFFSET)
+end
+
+-- The menu of the button at the bottom
+local function OpenButtonMenu(button)
+	GameTooltip:Hide()
+	local menu = MenuUtil.CreateContextMenu(button, function(_, root)
+		root:CreateTitle("Hemlock")
+		local options = Hemlock.db.options
+		local checkbox = root:CreateCheckbox(Hemlock:L("autobuy"),
+			function() return options.autoBuy end,
+			function() Hemlock:SetOption("autoBuy", not options.autoBuy) end)
+		if not Compat.isModern then checkbox:AddInitializer(AddCheckboxSquare) end
+		checkbox:SetTooltip(function(tooltip)
+			AnchorTooltip(tooltip:GetOwner(), MENU_TOOLTIP_OFFSET)	-- the game puts it above the line
+			tooltip:SetText(Hemlock:L("autobuy"), 1, 1, 1)
+			tooltip:AddLine(Hemlock:L("option_autoBuy_desc", Hemlock:GetAutoBuyLimit()), nil, nil, nil, true)
+		end)
+	end)
+	PlaceMenu(menu, button, BUTTON_OFFSET)
 end
 
 local function LayoutRow(row, index)
 	local height = compact and COMPACT_ROW_HEIGHT or ROW_HEIGHT
 	local y = -((compact and COMPACT_PADDING or INSET_PADDING) + (index - 1) * (height + ROW_GAP))
 	row:SetHeight(height)
-	row:SetPoint("TOPLEFT", compact and COMPACT_ROW_LEFT or 4, y)
-	row:SetPoint("TOPRIGHT", compact and -(COMPACT_BORDER + COMPACT_ROW_LEFT) or -4, y)
+	local compactLeft = COMPACT_PADDING - 4	-- the icon is 4 further
+	row:SetPoint("TOPLEFT", compact and compactLeft or 4, y)
+	row:SetPoint("TOPRIGHT", compact and -(COMPACT_BORDER + compactLeft) or -4, y)
 	row.name:SetShown(not compact)
 	row.bar:SetShown(not compact)
 	row.count:SetShown(compact)
@@ -234,8 +275,10 @@ local function CreateRow(parent)
 
 	local bar = CreateStockBar(row)
 	bar:SetHeight(29)
-	bar:SetPoint("LEFT", slot, "RIGHT", 4, -8)
-	bar:SetPoint("RIGHT", -2, -8)
+	-- The game's bar on Forever has some room inside, the one of ElvUI doesn't
+	local room = skin and not bar.statusBar and 7 or 0
+	bar:SetPoint("LEFT", slot, "RIGHT", 4 + room, -8)
+	bar:SetPoint("RIGHT", -2 - room, -8)
 	row.bar = bar
 
 	-- Compact mode: the amounts are on the icon, in the font of the item counts
@@ -243,6 +286,7 @@ local function CreateRow(parent)
 	count:SetDrawLayer("OVERLAY", 7)
 	count:SetPoint("BOTTOMRIGHT", -1, 2)
 	row.count = count
+	ApplySkin("Row", row)
 
 	row:SetScript("OnEnter", function(self)
 		if compact then self.slot:LockHighlight() end
@@ -278,7 +322,7 @@ local function UpdateCount(count, text, percent, stocked)
 	count:SetTextScale(1)
 	count:SetText(text)
 	-- "100/100" is wider than the icon
-	local room = 39
+	local room = skin and 33 or 39
 	local width = count:GetUnboundedStringWidth()
 	if width > room then count:SetTextScale(room / width) end
 end
@@ -303,7 +347,7 @@ local function UpdateRow(row, item)
 	row:SetEnabled(not buying)
 	SetItemButtonDesaturated(row.slot, buying)
 	-- The skin comes with its own slot, and the compact mode has no room for it
-	row.slotArt:SetShown(not compact and (not masque or masque.db.Disabled))
+	row.slotArt:SetShown(not compact and not skin and (not masque or masque.db.Disabled))
 	-- The number that is missing changes while the mouse is still on the row
 	if GameTooltip:IsOwned(row) then ShowTooltip(row) end
 end
@@ -438,18 +482,20 @@ local function SetCompact(enabled)
 	for _, part in ipairs({ "NineSlice", "Bg" }) do
 		if inset[part] then inset[part]:SetShown(not compact) end
 	end
-	panel.Art:SetShown(compact)
+	if panel.Art then panel.Art:SetShown(compact) end
 	inset:ClearAllPoints()
 	restock:ClearAllPoints()
 	if compact then
 		inset:SetAllPoints()
-		restock:SetPoint("BOTTOMLEFT", 2, 2)
-		restock:SetPoint("BOTTOMRIGHT", -(COMPACT_BORDER + 2), 2)
+		restock:SetPoint("BOTTOMLEFT", COMPACT_PADDING, COMPACT_PADDING)
+		restock:SetPoint("BOTTOMRIGHT", -(COMPACT_BORDER + COMPACT_PADDING), COMPACT_PADDING)
+		-- ElvUI: the two borders on top of each other. Otherwise it depends on the metal, see CreateArt
+		if skin then panel:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", -1, 0) end
 	else
 		panel:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", GAP, 0)
-		inset:SetPoint("TOPLEFT", 10, -INSET_TOP)
+		inset:SetPoint("TOPLEFT", INSET_LEFT, -INSET_TOP)
 		inset:SetPoint("BOTTOMRIGHT", -6, INSET_BOTTOM)
-		restock:SetPoint("BOTTOMLEFT", 10, 6)
+		restock:SetPoint("BOTTOMLEFT", INSET_LEFT, 6)
 		restock:SetPoint("BOTTOMRIGHT", -6, 6)
 	end
 	for index, row in ipairs(rows) do LayoutRow(row, index) end
@@ -485,13 +531,19 @@ local function CloseTitleBar()
 end
 
 local function CreatePanel()
+	skin = ns.GetSkin()
+	if skin then
+		-- Its borders are thin lines, and it has its own look for the icons
+		COMPACT_BORDER, COMPACT_PADDING, INSET_LEFT = 0, 4, 6
+		masque = nil
+	end
 	panel = CreateFrame("Frame", "HemlockFrame", MerchantFrame, "DefaultPanelTemplate")
 	panel:SetWidth(MIN_WIDTH)
 	-- Stay clickable when the Poisons window ends up underneath
 	panel:SetFrameStrata("HIGH")
 	panel:EnableMouse(true)
 	panel.TitleContainer.TitleText:SetText("Hemlock")
-	CloseTitleBar()
+	if not skin then CloseTitleBar() end
 
 	-- Right-click on the title: options
 	local title = CreateFrame("Button", nil, panel.TitleContainer)
@@ -521,7 +573,7 @@ local function CreatePanel()
 	panel.Note = note
 
 	local restock = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-	restock:SetHeight(22)
+	restock:SetHeight(BUTTON_HEIGHT)
 	restock:SetText(Hemlock:L("restock_all"))
 	-- Compact mode: a picture instead of the text
 	restock.coin = restock:CreateTexture(nil, "OVERLAY")
@@ -543,26 +595,38 @@ local function CreatePanel()
 			Hemlock:Restock(nil, true)
 		end
 	end)
-	restock:HookScript("OnMouseDown", function(self)
-		if self:IsEnabled() then Hemlock:PrepareWindow() end
+	restock:HookScript("OnMouseDown", function(self, button)
+		if self:IsEnabled() and button ~= "RightButton" then Hemlock:PrepareWindow() end
 	end)
+	-- Not a click: those don't work while everything is stocked and the button is grey. The tooltip neither
+	restock:HookScript("OnMouseUp", function(self, button)
+		if button == "RightButton" and self:IsMouseOver() then
+			PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
+			OpenButtonMenu(self)
+		end
+	end)
+	restock:SetMotionScriptsWhileDisabled(true)
 	function restock:ShowTooltip()
 		AnchorTooltip(self, compact and COMPACT_OFFSET or BUTTON_OFFSET)
 		GameTooltip:SetText(self.title, 1, 1, 1)
 		local text = Hemlock:L("restock_all_desc")
 		if panel.allHidden then
-			text = Hemlock:L("option_reset_tooltip_desc")
+			text = Hemlock:L("show_all_desc")
 		elseif self.nextPoison then
 			text = Hemlock:L("craft_all_desc", self.nextPoison)
 		end
 		GameTooltip:AddLine(text, nil, nil, nil, true)
+		GameTooltip:AddLine(" ")
+		local status = Hemlock.db.options.autoBuy and Hemlock:L("autobuy_on") or Hemlock:L("autobuy_off")
+		GameTooltip:AddLine(Hemlock:L("autobuy_status", status), nil, nil, nil, true)
 		GameTooltip:Show()
 	end
 	restock:SetScript("OnEnter", restock.ShowTooltip)
 	restock:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	panel.Restock = restock
 
-	panel.Art = CreateArt()
+	if not skin then panel.Art = CreateArt() end
+	ApplySkin("Panel", panel)
 	SetCompact(false)
 	panel:SetScript("OnShow", function() ReserveSpace(true) end)
 	panel:SetScript("OnHide", function() ReserveSpace(false) end)
@@ -579,7 +643,27 @@ function Hemlock:HidePanel()
 	if panel then panel:Hide() end
 end
 
+-- What the button at the bottom does next. While a batch runs a click does nothing, so it keeps showing the step it had:
+-- after each cast the reagents are gone before the poison arrives, and it would offer to buy them again for a moment
+local function GetButtonStep()
+	local step, data = Hemlock:GetNextStep()
+	if step and step ~= "craft" and panel.step and ns.Crafting.IsBusy() then
+		-- Nothing tells us when the poison doesn't come after all
+		if not panel.checkAgain then
+			panel.checkAgain = true
+			C_Timer.After(1, function()
+				panel.checkAgain = nil
+				Hemlock:UpdatePanel()
+			end)
+		end
+		return panel.step, panel.stepData
+	end
+	panel.step, panel.stepData = step, data
+	return step, data
+end
+
 function Hemlock:UpdatePanel()
+	self:UpdateVisibleButtons()	-- the options can be open too
 	if not panel or not panel:IsShown() then return end
 	local listed = {}
 	for _, item in ipairs(self.items) do
@@ -595,7 +679,7 @@ function Hemlock:UpdatePanel()
 	local wantsCompact = not self.db.options.detailedMode and not note and shown > 0
 	if wantsCompact ~= compact then SetCompact(wantsCompact) end
 
-	local width = compact and COMPACT_WIDTH or MIN_WIDTH
+	local width = compact and COMPACT_ROW_HEIGHT + 2 * COMPACT_PADDING + COMPACT_BORDER or MIN_WIDTH
 	for index, item in ipairs(listed) do
 		local row = rows[index]
 		if not row then
@@ -612,9 +696,9 @@ function Hemlock:UpdatePanel()
 	for i = shown + 1, #rows do rows[i]:Hide() end
 
 	local restock = panel.Restock
-	local step, data = self:GetNextStep()
+	local step, data = GetButtonStep()
 	if panel.allHidden then
-		restock.title = self:L("option_reset_button")
+		restock.title = self:L("show_all")
 	elseif step == "buy" then
 		restock.title = self:L("buy_all")
 	elseif step == "craft" then
@@ -640,9 +724,9 @@ function Hemlock:UpdatePanel()
 	end
 
 	if compact then
-		local height = COMPACT_PADDING + shown * (COMPACT_ROW_HEIGHT + ROW_GAP) + COMPACT_BUTTON
+		local height = shown * (COMPACT_ROW_HEIGHT + ROW_GAP) + 2 + BUTTON_HEIGHT + 2 * COMPACT_PADDING
 		panel:SetHeight(height)
-		panel.Art:Update(height)
+		if panel.Art then panel.Art:Update(height) end
 		panel.Note:Hide()
 		return
 	end
