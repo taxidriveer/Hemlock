@@ -9,7 +9,7 @@ Talk to a poison vendor, and it shows how many you carry and how many you want.
 2. Click again to buy exactly the ingredients that are missing.
 3. Click once more to craft them.
 
-Available in two layouts: a compact column, or a detailed panel with names and progress bars. You can switch in the game options, under AddOns.
+Available in two layouts: a compact column, or a detailed panel with names and stock bars. You can switch in the game options, under AddOns.
 
 ## Supported games
 
