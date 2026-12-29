@@ -5,7 +5,7 @@
 ### New
 
 - A short tutorial to help you set your poison amounts.
-- Choose the automatic buying limit.
+- Choose the price limit for automatic buying.
 - A reset button in the game options.
 
 ### Changed
