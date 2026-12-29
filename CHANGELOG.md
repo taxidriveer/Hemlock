@@ -10,6 +10,7 @@
 
 ### Changed
 
+- Clearer texts and tooltips.
 - Classic Era: the Season of Discovery poisons only appear once you know their recipe.
 - Classic: Hemlock finds the poisons you can make as soon as you choose a layout.
 - Classic: poisons you can't make no longer appear after visiting a trainer.
