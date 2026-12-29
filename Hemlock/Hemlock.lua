@@ -30,8 +30,8 @@ if Compat.isBurningCrusade then
 	tinsert(poisons, { 21835 })			-- Anesthetic
 end
 
--- From Season of Discovery. Forever has their recipes too, but not every rogue can get them,
--- so over there their row only appears once you know the recipe
+-- From Season of Discovery, and Forever has their recipes too. Not every rogue can get them,
+-- so their row only appears once you know the recipe
 local rarePoisons = {
 	{ 226374, 234444 },	-- Occult
 	{ 217345 },		-- Sebacious
@@ -50,9 +50,6 @@ local reagentSpells = {
 -- A vendor who sells Deathweed is a poison vendor. Yay for locale-agnostic code!
 local DEATHWEED = 5173
 
--- Automatic buying asks first when it costs more than this, in copper: 10 gold.
-local AUTO_BUY_LIMIT = 10 * 100 * 100
-
 --[[*** End Configuration ***]]--
 
 Hemlock = {}
@@ -60,7 +57,8 @@ Hemlock = {}
 -- Default value of each option
 local defaultOptions = {
 	buyConfirmation = true,
-	autoBuy = false,	-- also in the menu of the button at the bottom
+	autoBuy = false,	-- also in the menu of the button at the bottom, with its limit
+	autoBuyLimit = 10 * 100 * 100,	-- asks first when it costs more than this, in copper: 10 gold
 	countOldRanks = true,
 	detailedMode = false,
 	chatMessages = true,
@@ -78,7 +76,7 @@ for _, ranks in ipairs(poisons) do
 	tinsert(items, { id = ranks[1], ranks = ranks, isPoison = true })
 end
 for _, ranks in ipairs(rarePoisons) do
-	tinsert(items, { id = ranks[1], ranks = ranks, isPoison = true, onlyIfKnown = Compat.isModern })
+	tinsert(items, { id = ranks[1], ranks = ranks, isPoison = true, onlyIfKnown = true })
 end
 for _, itemID in ipairs(reagents) do
 	tinsert(items, { id = itemID })
@@ -108,11 +106,14 @@ local function LoadSettings()
 	for option, default in pairs(defaultOptions) do
 		if db.options[option] == nil then db.options[option] = default end
 	end
+	-- They answered the question about the layout before there was a tutorial, so they may not know automatic buying.
+	-- With amounts it starts at that tip, see GetNextTip
+	if saved.layoutAsked and saved.tutorial == nil then saved.tutorial = "amount" end
 	-- [itemID] = recipe, remembered between sessions so the Poisons window is only needed to craft.
 	-- A game update can change the reagents, so start over on a new build.
 	local build = select(2, GetBuildInfo())
 	if saved.build ~= build or not saved.recipes then
-		saved.build, saved.recipes = build, {}
+		saved.build, saved.recipes, saved.recipesOld = build, {}, nil
 	end
 	return db, saved.recipes
 end
@@ -153,8 +154,8 @@ local events = {
 	TRADE_SKILL_SHOW = "RecipesChanged",
 	[Compat.isModern and "TRADE_SKILL_LIST_UPDATE" or "TRADE_SKILL_UPDATE"] = "RecipesChanged",
 	-- A better rank may have been learned: read the recipes again next time
-	NEW_RECIPE_LEARNED = "ForgetRecipes",
-	TRAINER_CLOSED = "ForgetRecipes",
+	NEW_RECIPE_LEARNED = "DoubtRecipes",
+	TRAINER_CLOSED = "DoubtRecipes",
 }
 
 -- A copy of Hemlock by someone else, with the same global names. It loads after us and replaces them
@@ -392,14 +393,15 @@ function Hemlock:AutoBuy()
 end
 
 function Hemlock:GetAutoBuyLimit()
-	return C_CurrencyInfo.GetCoinTextureString(AUTO_BUY_LIMIT)
+	return C_CurrencyInfo.GetCoinTextureString(self.db.options.autoBuyLimit)
 end
 
--- Called when the mouse button goes down on the panel. Nobody sees the hidden window, so open it already:
--- the click only comes when the button is released, by then the recipes are there and it can craft.
+-- Called when the mouse button goes down on the panel, and by the buttons of the question about the layout.
+-- For the recipes, when we don't know them or not for sure, and for crafting. Nobody sees the hidden window, so open
+-- it already: the click only comes when the button is released, by then the recipes are there and it can craft.
 -- The game doesn't let us open it any earlier, like when the vendor opens. A window that the player has open is left alone
 function Hemlock:PrepareWindow()
-	if self.atVendor and not Crafting.IsOpen() and self:IsAnythingShort(true) then
+	if self.atVendor and not Crafting.IsOpen() and (HemlockDBPC.recipesOld or not next(self.recipes) or self:IsAnythingShort(true)) then
 		Crafting.Open()
 	end
 end
@@ -492,7 +494,7 @@ end
 	The text of the button uses this too, so it always agrees with the click
 	"buy"      something is missing and sold here: missing
 	"craft"    all reagents are there for this poison: item, itemID, recipe, crafts
-	"learn"    we don't know our recipes yet
+	"learn"    we don't know our recipes yet, or there may be a better rank by now
 	"unsold"   this vendor doesn't have what is missing: missing
 	"unknown"  no recipe for the rank that was picked: item
 	nil        everything is stocked
@@ -502,6 +504,7 @@ function Hemlock:GetNextStep(only)
 	for _, item in ipairs(only and { only } or items) do
 		local lacking = self:IsListed(item) and self:GetRequirement(item) - self:GetInventory(item) or 0
 		if lacking > 0 and item.isPoison then
+			if HemlockDBPC.recipesOld then return "learn" end
 			local itemID, recipe = self:GetRecipe(item)
 			if recipe then
 				local crafts = math.ceil(lacking / recipe.made)
@@ -573,7 +576,7 @@ end
 -- First time at a poison vendor: ask the game which poisons we can make.
 -- When it doesn't tell, the first click on a poison opens the Poisons window to read them
 function Hemlock:FindRecipes()
-	if next(self.recipes) then return end
+	if next(self.recipes) and not HemlockDBPC.recipesOld then return end
 	local recipes = Crafting.Lookup()
 	if next(recipes) then self:SaveRecipes(recipes) end
 end
@@ -581,10 +584,12 @@ end
 function Hemlock:SaveRecipes(recipes)
 	self.recipes = recipes
 	HemlockDBPC.recipes = recipes
+	HemlockDBPC.recipesOld = nil
 end
 
-function Hemlock:ForgetRecipes()
-	self:SaveRecipes({})
+-- They are still good enough for the panel, but nothing is bought before they are read again
+function Hemlock:DoubtRecipes()
+	HemlockDBPC.recipesOld = next(self.recipes) ~= nil or nil
 	Crafting.ResetSkipped()
 end
 
@@ -672,7 +677,7 @@ function Hemlock:PurchaseLoaded(missing, buyOnly)
 	local ask
 	if self.db.options.autoBuy then
 		-- The same rule for a click: the player lets us spend up to the limit anyway
-		ask = self:GetPrice(missing) > AUTO_BUY_LIMIT
+		ask = self:GetPrice(missing) > self.db.options.autoBuyLimit
 	else
 		ask = self.db.options.buyConfirmation and not buyOnly
 	end
@@ -772,6 +777,7 @@ local function TryLayout(detailed)
 	return function()
 		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)	-- popups only make a sound when they open or close
 		Hemlock:SetOption("detailedMode", detailed)
+		Hemlock:PrepareWindow()
 		return true	-- keeps the popup open
 	end
 end
@@ -784,7 +790,11 @@ StaticPopupDialogs["HEMLOCK_LAYOUT"] = {
 	selectCallbackByIndex = true,
 	OnButton1 = TryLayout(false),
 	OnButton2 = TryLayout(true),
-	OnExtraButton = function() end,
+	OnExtraButton = function() Hemlock:PrepareWindow() end,
+	-- The tutorial waits for this. The popup still counts as open right now
+	OnHide = function()
+		C_Timer.After(0, function() Hemlock:UpdatePanel() end)
+	end,
 	timeout = 0,
 	whileDead = true,
 	hideOnEscape = true,
@@ -795,6 +805,7 @@ function Hemlock:AskLayout()
 	local popup = StaticPopup_Show("HEMLOCK_LAYOUT")
 	if not popup then return end
 	HemlockDBPC.layoutAsked = true
+	HemlockDBPC.tutorial = "amount"	-- the first tip, once the popup is closed
 	self:SkinPopup(popup)
 end
 

@@ -12,6 +12,9 @@ local order = {
 	"chatMessages",
 }
 
+-- In copper: from 50 silver to 15 gold. Low level rogues don't have much
+ns.autoBuyLimits = { min = 5000, max = 150000, step = 5000 }
+
 local function Variable(option)
 	return "HEMLOCK_" .. option
 end
@@ -34,11 +37,25 @@ function HemlockVisibleButtonsMixin:Init(initializer)
 	SettingsListElementMixin.Init(self, initializer)
 	visibleRow = self
 	self:Refresh()
+	-- The version behind the title of the page, in grey. The game writes the title each time, just before the rows. As the
+	-- name of the category it would also be in the list on the left
+	local header = SettingsPanel:GetSettingsList().Header
+	header.Title:SetText(
+		"Hemlock |cff808080v" .. C_AddOns.GetAddOnMetadata("Hemlock", "Version") .. "|r")
+	-- One wrong click there resets the whole interface. We have our own button, see RegisterSettings. Release brings it back.
+	-- After a search the game shows it again just after the rows, so once more a moment later
+	local function HideDefaults()
+		if visibleRow then header.DefaultsButton:Hide() end
+	end
+	HideDefaults()
+	C_Timer.After(0, HideDefaults)
 end
 
 function HemlockVisibleButtonsMixin:Release()
 	SettingsListElementMixin.Release(self)
-	if visibleRow == self then visibleRow = nil end
+	if visibleRow ~= self then return end
+	visibleRow = nil
+	SettingsPanel:GetSettingsList().Header.DefaultsButton:Show()	-- all pages share it
 end
 
 local function ShowIconTooltip(button)
@@ -91,6 +108,20 @@ function Hemlock:UpdateVisibleButtons()
 	if visibleRow then visibleRow:Refresh() end
 end
 
+-- The slider under automatic buying
+function Hemlock:RegisterLimit()
+	local options, limits = self.db.options, ns.autoBuyLimits
+	local setting = Settings.RegisterProxySetting(category, Variable("autoBuyLimit"), Settings.VarType.Number,
+		self:L("option_autoBuyLimit"), ns.defaultOptions.autoBuyLimit,
+		function() return options.autoBuyLimit end,
+		function(value) options.autoBuyLimit = math.floor(value + 0.5) end)
+	local slider = Settings.CreateSliderOptions(limits.min, limits.max, limits.step)
+	slider:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(value)
+		return C_CurrencyInfo.GetCoinTextureString(math.floor(value + 0.5))
+	end)
+	Settings.CreateSlider(category, setting, slider, self:L("option_autoBuyLimit_desc"))
+end
+
 function Hemlock:RegisterSettings()
 	local layout
 	category, layout = Settings.RegisterVerticalLayoutCategory("Hemlock")
@@ -105,8 +136,8 @@ function Hemlock:RegisterSettings()
 				options[option] = value
 				self:UpdatePanel()
 			end)
-		-- The amount is only in the text of autoBuy
-		Settings.CreateCheckbox(category, setting, self:L("option_" .. option .. "_desc", self:GetAutoBuyLimit()))
+		Settings.CreateCheckbox(category, setting, self:L("option_" .. option .. "_desc"))
+		if option == "autoBuy" then self:RegisterLimit() end
 	end
 
 	-- Made with CreateElementInitializer, a row has no search words, so it is not in the search of the options. What we
@@ -114,6 +145,10 @@ function Hemlock:RegisterSettings()
 	-- search reads it. The same goes for AddShownPredicate, the search runs it for every row
 	layout:AddInitializer(Settings.CreateElementInitializer("HemlockVisibleButtonsTemplate",
 		{ name = self:L("option_visible"), tooltip = self:L("option_visible_desc") }))
+
+	-- Instead of the "Defaults" button of the game, which can also reset everything else and leaves our amounts alone
+	layout:AddInitializer(CreateSettingsButtonInitializer(self:L("option_reset"), self:L("option_reset_button"),
+		function() StaticPopup_Show("HEMLOCK_RESET") end, self:L("option_reset_desc"), false))	-- false: no search words
 
 	Settings.RegisterAddOnCategory(category)
 end
