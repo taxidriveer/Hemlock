@@ -726,8 +726,9 @@ function Hemlock:UpdatePanel()
 	end
 	local shown = #listed
 	-- Nothing left to click: the button shows it all again
-	panel.allHidden = shown == 0 and self:IsAnythingExcluded() and self:CanMakePoisons()
-	local note = not self:CanMakePoisons() and "note_no_poisons" or panel.allHidden and "note_all_hidden"
+	local economy = Compat.HasReagentEconomy()
+	panel.allHidden = shown == 0 and self:IsAnythingExcluded() and self:CanMakePoisons() and not economy
+	local note = not self:CanMakePoisons() and "note_no_poisons" or economy and "note_no_reagents" or panel.allHidden and "note_all_hidden"
 
 	if shown > 0 and not note then self:AskLayout() end
 	-- There is no room for a message in the compact mode
@@ -791,7 +792,7 @@ function Hemlock:UpdatePanel()
 	local content = shown * (ROW_HEIGHT + ROW_GAP) - ROW_GAP
 	panel.Note:SetShown(note and true or false)
 	if note then
-		panel.Note:SetText(self:L(note))
+		panel.Note:SetText(self:L(note, note == "note_no_reagents" and Compat.ReagentEconomyName() or nil))
 		panel.Note:SetPoint("TOP", 0, -(INSET_PADDING + content + NOTE_MARGIN))
 		content = content + panel.Note:GetStringHeight() + NOTE_MARGIN * 2
 	end

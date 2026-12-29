@@ -6,11 +6,12 @@
 
 - A short tutorial to help you set your poison amounts.
 - Choose the price limit for automatic buying.
-- A reset button in the game options.
+- A button in the game options to reset Hemlock.
 
 ### Changed
 
 - Clearer texts and tooltips.
+- WoW Forever: Hemlock no longer buys reagents if you have the Reagent Economy perk.
 - Classic Era: the Season of Discovery poisons only appear once you know their recipe.
 - Classic: Hemlock finds the poisons you can make as soon as you choose a layout.
 - Classic: poisons you can't make no longer appear after visiting a trainer.

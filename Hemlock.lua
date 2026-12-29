@@ -245,7 +245,8 @@ end
 
 -- Can it get one, unless the player hides it? Only when we have learned to make or to use it
 function Hemlock:IsAvailable(item)
-	if not item.name then return false end
+	-- With Reagent Economy there is nothing to buy: the panel says so instead
+	if not item.name or Compat.HasReagentEconomy() then return false end
 	if not item.isPoison then
 		return Compat.KnowsSpell(reagentSpells[item.id]) or self:GetRequirement(item) > 0 or self:GetInventory(item) > 0
 	end

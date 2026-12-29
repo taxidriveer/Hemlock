@@ -43,6 +43,17 @@ function Compat.KnowsSpell(ranks)
 	return false
 end
 
+-- A perk of the Legacy Tree on Forever: no more reagents from vendors, for poisons or Vanish
+local REAGENT_ECONOMY = 1225503
+
+function Compat.HasReagentEconomy()
+	return C_SpellBook.IsSpellKnown(REAGENT_ECONOMY)
+end
+
+function Compat.ReagentEconomyName()
+	return C_Spell.GetSpellName(REAGENT_ECONOMY) or "Reagent Economy"
+end
+
 -- price, number of items that price is for
 function Compat.MerchantPrice(index)
 	if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
