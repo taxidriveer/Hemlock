@@ -119,22 +119,15 @@ end
 
 -- Next to the panel and going down from the top of the frame, where the right-click menu opens too
 -- offset: from the right side of the frame, so that all tooltips line up
-local function PlaceTooltip(frame, offset)
+local function AnchorTooltip(frame, offset)
 	GameTooltip:SetOwner(frame, "ANCHOR_NONE")
 	GameTooltip:ClearAllPoints()
 	GameTooltip:SetPoint("TOPLEFT", frame, "TOPRIGHT", offset, 0)
 end
 
--- Returns false when there should be no tooltip, because a menu or a tip of the tutorial is in that place
-local function AnchorTooltip(frame, offset)
-	if ns.Tutorial.IsShowing() or Menu.GetManager():IsAnyMenuOpen() then return false end
-	PlaceTooltip(frame, offset)
-	return true
-end
-
 local function ShowTooltip(row)
 	local item = row.item
-	if not AnchorTooltip(row, compact and COMPACT_OFFSET or MENU_OFFSET) then return end
+	AnchorTooltip(row, compact and COMPACT_OFFSET or MENU_OFFSET)
 	GameTooltip:SetText(Hemlock:GetLabel(item), 1, 1, 1)
 	local wanted = Hemlock:GetRequirement(item)
 	local missing = wanted - Hemlock:GetInventory(item)
@@ -147,62 +140,29 @@ local function ShowTooltip(row)
 	GameTooltip:Show()
 end
 
--- The menus reuse their frames, so a slider keeps track of the setting it belongs to right now:
--- min, max, step, value, text(value) for the label, changed(value)
-local function InitSlider(frame, setting)
-	local slider = frame.Slider
+-- The menu reuses its frames, so the slider keeps track of the item it belongs to right now
+local function InitAmountSlider(frame, item)
+	local slider = frame.Amount
 	if not slider.hooked then
 		slider.hooked = true
 		ApplySkin("Slider", slider)
 		slider:RegisterCallback(MinimalSliderWithSteppersMixin.Event.OnValueChanged, function(_, value)
-			local current = slider.setting
-			if not current then return end
-			value = math.floor(value + 0.5)
-			slider.Label:SetText(current.text(value))
-			if value ~= current.value then
-				current.value = value
-				current.changed(value)
+			if not slider.item then return end
+			local amount = math.floor(value + 0.5)
+			slider:ShowAmount(amount)
+			if amount ~= Hemlock:GetRequirement(slider.item) then
+				Hemlock:SetRequirement(slider.item, amount)
 			end
 		end, slider)
+		function slider:ShowAmount(amount)
+			self.Label:SetText(Hemlock:L("menu_amount") .. "|cffffd200  " .. amount .. "|r")
+		end
 	end
-	slider.setting = nil	-- moving it to the current value is not a change
-	slider:Init(setting.value, setting.min, setting.max, (setting.max - setting.min) / setting.step)
-	slider.Label:SetText(setting.text(setting.value))
-	slider.setting = setting
-	slider:SetEnabled(not setting.disabled)
-	slider.Label:SetAlpha(setting.disabled and 0.5 or 1)
-end
-
-local function InitAmountSlider(frame, item)
-	InitSlider(frame, {
-		min = 0, max = MAX_AMOUNT, step = AMOUNT_STEP,
-		value = Hemlock:GetRequirement(item),
-		text = function(amount) return Hemlock:L("menu_amount") .. "|cffffd200  " .. amount .. "|r" end,
-		changed = function(amount) Hemlock:SetRequirement(item, amount) end,
-	})
-end
-
--- The tooltip of a line of a menu, for its SetTooltip
-local function MenuTooltip(title, text)
-	return function(tooltip)
-		PlaceTooltip(tooltip:GetOwner(), MENU_TOOLTIP_OFFSET)	-- the game puts it above the line
-		tooltip:SetText(title, 1, 1, 1)
-		tooltip:AddLine(text, nil, nil, nil, true)
-	end
-end
-
--- Automatic buying asks above this
-local function InitLimitSlider(frame)
-	local options = Hemlock.db.options
-	InitSlider(frame, {
-		min = ns.autoBuyLimits.min, max = ns.autoBuyLimits.max, step = ns.autoBuyLimits.step,
-		value = options.autoBuyLimit,
-		text = function(limit)
-			return Hemlock:L("autobuy_limit") .. "|cffffd200  " .. C_CurrencyInfo.GetCoinTextureString(limit) .. "|r"
-		end,
-		changed = function(limit) Hemlock:SetOption("autoBuyLimit", limit) end,
-		disabled = not options.autoBuy,
-	})
+	slider.item = nil	-- moving it to the current amount is not a change
+	local amount = Hemlock:GetRequirement(item)
+	slider:Init(amount, 0, MAX_AMOUNT, MAX_AMOUNT / AMOUNT_STEP)
+	slider:ShowAmount(amount)
+	slider.item = item
 end
 
 -- The menus of the Classic versions only show the check, and nothing at all while it is off.
@@ -230,7 +190,7 @@ local function OpenMenu(row)
 	local menu = MenuUtil.CreateContextMenu(row, function(_, root)
 		root:CreateTitle(item.name)
 
-		root:CreateTemplate("HemlockSliderTemplate"):AddInitializer(function(frame)
+		root:CreateTemplate("HemlockAmountTemplate"):AddInitializer(function(frame)
 			InitAmountSlider(frame, item)
 		end)
 
@@ -248,7 +208,6 @@ local function OpenMenu(row)
 		root:CreateButton(Hemlock:L("dont_include"), function() Hemlock:SetExcluded(item, true) end)
 	end)
 	PlaceMenu(menu, row, MENU_OFFSET)
-	if menu then ns.Tutorial.MenuOpened(menu) end
 end
 
 -- The menu of the button at the bottom
@@ -261,13 +220,13 @@ local function OpenButtonMenu(button)
 			function() return options.autoBuy end,
 			function() Hemlock:SetOption("autoBuy", not options.autoBuy) end)
 		if not Compat.isModern then checkbox:AddInitializer(AddCheckboxSquare) end
-		checkbox:SetTooltip(MenuTooltip(Hemlock:L("autobuy"), Hemlock:L("option_autoBuy_desc")))
-		local limit = root:CreateTemplate("HemlockSliderTemplate")
-		limit:AddInitializer(InitLimitSlider)
-		limit:SetTooltip(MenuTooltip(Hemlock:L("autobuy_limit"), Hemlock:L("option_autoBuyLimit_desc")))
+		checkbox:SetTooltip(function(tooltip)
+			AnchorTooltip(tooltip:GetOwner(), MENU_TOOLTIP_OFFSET)	-- the game puts it above the line
+			tooltip:SetText(Hemlock:L("autobuy"), 1, 1, 1)
+			tooltip:AddLine(Hemlock:L("option_autoBuy_desc", Hemlock:GetAutoBuyLimit()), nil, nil, nil, true)
+		end)
 	end)
 	PlaceMenu(menu, button, BUTTON_OFFSET)
-	if menu then ns.Tutorial.MenuOpened(menu, true) end
 end
 
 local function LayoutRow(row, index)
@@ -340,8 +299,7 @@ local function CreateRow(parent)
 	row:SetScript("OnMouseDown", function(self, button)
 		if not self:IsEnabled() then return end
 		self.slot:SetPoint("LEFT", 5, -1)
-		-- Any click will do to read the recipes again after a trainer
-		if HemlockDBPC.recipesOld or button == "LeftButton" and self.item.isPoison then Hemlock:PrepareWindow() end
+		if button == "LeftButton" and self.item.isPoison then Hemlock:PrepareWindow() end
 	end)
 	row:SetScript("OnMouseUp", function(self) self.slot:SetPoint("LEFT", 4, 0) end)
 	row:SetScript("OnClick", function(self, button)
@@ -399,6 +357,7 @@ end
 -- The game puts the Poisons window right next to the vendor. Ask for the panel's width to be left
 -- free, but only when everything fits: otherwise the game would close the vendor to make room.
 local function ReserveSpace(shown)
+	if not SetUIPanelAttribute then return end
 	local extra = 0
 	if shown then
 		extra = GAP + panel:GetWidth()
@@ -591,7 +550,7 @@ local function CreatePanel()
 	title:SetAllPoints()
 	title:RegisterForClicks("RightButtonUp")
 	title:SetScript("OnEnter", function()
-		if not AnchorTooltip(title, TITLE_OFFSET) then return end
+		AnchorTooltip(title, TITLE_OFFSET)
 		GameTooltip:SetText("Hemlock", 1, 1, 1)
 		GameTooltip:AddLine(Hemlock:L("title_options"))
 		GameTooltip:Show()
@@ -637,7 +596,7 @@ local function CreatePanel()
 		end
 	end)
 	restock:HookScript("OnMouseDown", function(self, button)
-		if HemlockDBPC.recipesOld or self:IsEnabled() and button ~= "RightButton" then Hemlock:PrepareWindow() end
+		if self:IsEnabled() and button ~= "RightButton" then Hemlock:PrepareWindow() end
 	end)
 	-- Not a click: those don't work while everything is stocked and the button is grey. The tooltip neither
 	restock:HookScript("OnMouseUp", function(self, button)
@@ -648,7 +607,7 @@ local function CreatePanel()
 	end)
 	restock:SetMotionScriptsWhileDisabled(true)
 	function restock:ShowTooltip()
-		if not AnchorTooltip(self, compact and COMPACT_OFFSET or BUTTON_OFFSET) then return end
+		AnchorTooltip(self, compact and COMPACT_OFFSET or BUTTON_OFFSET)
 		GameTooltip:SetText(self.title, 1, 1, 1)
 		local text = Hemlock:L("restock_all_desc")
 		if panel.allHidden then
@@ -763,9 +722,6 @@ function Hemlock:UpdatePanel()
 		panel:SetWidth(width)
 		ReserveSpace(true)
 	end
-
-	local first = not note and listed[1] and listed[1].isPoison and rows[1] or nil
-	ns.Tutorial.Update(panel, first, compact and COMPACT_OFFSET or MENU_OFFSET, restock, compact and COMPACT_OFFSET or BUTTON_OFFSET)
 
 	if compact then
 		local height = shown * (COMPACT_ROW_HEIGHT + ROW_GAP) + 2 + BUTTON_HEIGHT + 2 * COMPACT_PADDING
