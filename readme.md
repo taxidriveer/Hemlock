@@ -21,7 +21,7 @@ English, German, French, Korean, and Simplified and Traditional Chinese.
 
 ## Something looks wrong?
 
-Type `/hemlock reset` to start over. It erases everything Hemlock saved for your character.
+Use "Reset Hemlock" in the game options, or type `/hemlock reset`, to start over. It erases everything Hemlock saved for your character.
 
 ## Credits
 
