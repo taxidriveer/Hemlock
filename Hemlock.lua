@@ -565,7 +565,7 @@ function Hemlock:Restock(only, fromClick)
 	elseif step == "unsold" then
 		WhenLoaded(data.missing, function()
 			for itemID, count in pairs(data.missing) do
-				self:ShowError(self:L("unableToBuy", count, Compat.ItemName(itemID)))
+				self:ShowError(self:L("unableToBuy", Compat.ItemName(itemID), count))
 			end
 		end)
 	elseif step == "unknown" then
@@ -694,7 +694,7 @@ function Hemlock:BuyMissing(missing, buyOnly)
 	for itemID, count in pairs(missing) do
 		if not self:BuyVendorItem(itemID, count) then
 			boughtAll = false
-			self:ShowError(self:L("unableToBuy", count, Compat.ItemName(itemID)))
+			self:ShowError(self:L("unableToBuy", Compat.ItemName(itemID), count))
 		end
 	end
 	if price > 0 then
