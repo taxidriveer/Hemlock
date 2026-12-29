@@ -132,18 +132,32 @@ local function AnchorTooltip(frame, offset)
 	return true
 end
 
+-- A line of a tooltip about a click. White: "Left-click:" and the number
+local function AddClickLine(key, count)
+	local text = Hemlock:L(key, count)
+	-- The game picks the plural by the number right in front of it. With a color code in between we do it ourselves
+	text = text:gsub("|4(.-):(.-);", count == 1 and "%1" or "%2"):gsub("%d+", "|cffffffff%0|r")
+	local _, colon = text:find(":", 1, true)
+	if not colon then _, colon = text:find("：", 1, true) end	-- the Chinese one
+	if colon then text = "|cffffffff" .. text:sub(1, colon) .. "|r" .. text:sub(colon + 1) end
+	GameTooltip:AddLine(text, nil, nil, nil, true)
+end
+
 local function ShowTooltip(row)
 	local item = row.item
 	if not AnchorTooltip(row, compact and COMPACT_OFFSET or MENU_OFFSET) then return end
 	GameTooltip:SetText(Hemlock:GetLabel(item), 1, 1, 1)
 	local wanted = Hemlock:GetRequirement(item)
 	local missing = wanted - Hemlock:GetInventory(item)
+	-- Always a line for both buttons of the mouse. The left one buys, or says why it doesn't
 	if wanted == 0 then
-		GameTooltip:AddLine(Hemlock:L("clicktochoose"), nil, nil, nil, true)
+		AddClickLine("clicktochoose")
 	elseif missing > 0 then
-		GameTooltip:AddLine(Hemlock:L(item.isPoison and "clicktobuy" or "clicktobuy_reagent", missing), nil, nil, nil, true)
+		AddClickLine(item.isPoison and "clicktobuy" or "clicktobuy_reagent", missing)
+	else
+		AddClickLine("clicktobuy_stocked")
 	end
-	GameTooltip:AddLine(Hemlock:L("clicktoset"), nil, nil, nil, true)
+	AddClickLine("clicktoset")
 	GameTooltip:Show()
 end
 
@@ -593,7 +607,7 @@ local function CreatePanel()
 	title:SetScript("OnEnter", function()
 		if not AnchorTooltip(title, TITLE_OFFSET) then return end
 		GameTooltip:SetText("Hemlock", 1, 1, 1)
-		GameTooltip:AddLine(Hemlock:L("title_options"))
+		AddClickLine("title_options")
 		GameTooltip:Show()
 	end)
 	title:SetScript("OnLeave", function() GameTooltip:Hide() end)
