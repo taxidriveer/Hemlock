@@ -5,7 +5,7 @@ Name: Hemlock
 Developed by: Antiarc
 Currently maintained by: Grome
 Github: https://github.com/taxidriveer/Hemlock
-Description: Minimalistic addon to automate poison buying and creation
+Description: Minimalistic addon to automate poison buying and crafting
 ]]--
 local addonName, ns = ...
 local Compat, Crafting = ns.Compat, ns.Crafting
@@ -58,7 +58,7 @@ Hemlock = {}
 local defaultOptions = {
 	buyConfirmation = true,
 	autoBuy = false,	-- also in the menu of the button at the bottom, with its limit
-	autoBuyLimit = 10 * 100 * 100,	-- asks first when it costs more than this, in copper: 10 gold
+	autoBuyLimit = 10 * 100 * 100,	-- automatic buying asks first above this, in copper: 10 gold
 	countOldRanks = true,
 	detailedMode = false,
 	chatMessages = true,
@@ -211,12 +211,29 @@ local function RequirementTable(item)
 	return item.isPoison and Hemlock.db.poisonRequirements or Hemlock.db.reagentRequirements
 end
 
+-- The highest rank that we can make
+local function BestRank(item)
+	for rank = #item.ranks, 1, -1 do
+		if Hemlock.recipes[item.ranks[rank]] then return rank end
+	end
+end
+
+-- Each lower rank picked in the menu has its own amount: "Instant Poison 1" is the one of rank I.
+-- Picking the best rank itself is the same as "Best rank"
+local function RequirementName(item)
+	local rank = Hemlock:GetRank(item)
+	return rank and rank ~= BestRank(item) and item.name .. " " .. rank or item.name
+end
+
+-- Without an amount of its own, a rank uses the one of "Best rank". That is for who picked it before 2.3, or
+-- when it was still the best one: Hemlock must not stop buying for them
 function Hemlock:GetRequirement(item)
-	return RequirementTable(item)[item.name] or 0
+	local amounts = RequirementTable(item)
+	return amounts[RequirementName(item)] or amounts[item.name] or 0
 end
 
 function Hemlock:SetRequirement(item, amount)
-	RequirementTable(item)[item.name] = amount
+	RequirementTable(item)[RequirementName(item)] = amount
 	self:UpdatePanel()
 end
 
@@ -267,16 +284,13 @@ function Hemlock:IsAnythingExcluded()
 	return false
 end
 
--- fromOptions: no need to say where to find it again
-function Hemlock:SetExcluded(item, excluded, fromOptions)
+function Hemlock:SetExcluded(item, excluded)
 	self.db.dontUse[item.name] = excluded or nil
-	if excluded and not fromOptions then
-		self:Print(self:L("exclude_message", item.name))
-	end
 	self:UpdatePanel()
 end
 
-function Hemlock:Reset()
+-- What was hidden in the panel or in the options
+function Hemlock:ShowAll()
 	wipe(self.db.dontUse)
 	self:UpdatePanel()
 end
@@ -294,6 +308,9 @@ end
 
 function Hemlock:SetRank(item, rank)
 	self.db.ranks[item.name] = rank
+	-- Picked for the first time: 0, to show that it has an amount of its own
+	local amounts, name = self.db.poisonRequirements, RequirementName(item)
+	amounts[name] = amounts[name] or 0
 	self:UpdatePanel()
 end
 
@@ -310,30 +327,25 @@ end
 
 -- Name of the item, with the rank that a click crafts: the picked one, or else the best one we know.
 -- No rank is shown for a poison that we can't make yet
-function Hemlock:GetLabel(item)
+function Hemlock:GetLabel(item, rank)
 	if not item.isPoison or #item.ranks == 1 then return item.name end
-	local rank = self:GetRank(item)
-	if not rank then
-		local best = self:GetRecipe(item)
-		for i, itemID in ipairs(item.ranks) do
-			if itemID == best then rank = i end
-		end
-	end
+	rank = rank or self:GetRank(item) or BestRank(item)
 	return rank and (item.name .. " (" .. ROMAN[rank] .. ")") or item.name
+end
+
+-- Name of the best rank, when the player picked a lower one
+function Hemlock:GetBetterLabel(item)
+	local rank = self:GetRank(item)
+	local best = rank and BestRank(item)
+	if best and best > rank then return self:GetLabel(item, best) end
 end
 
 -- What a click crafts: item ID and recipe of the picked rank, or else of the best one we know.
 -- nil when we don't know the recipe (or haven't seen it yet)
 function Hemlock:GetRecipe(item)
-	local picked = item.ranks[self:GetRank(item) or 0]
-	if picked then
-		if self.recipes[picked] then return picked, self.recipes[picked] end
-		return
-	end
-	for i = #item.ranks, 1, -1 do
-		local itemID = item.ranks[i]
-		if self.recipes[itemID] then return itemID, self.recipes[itemID] end
-	end
+	local itemID = item.ranks[self:GetRank(item) or BestRank(item) or 0]
+	local recipe = self.recipes[itemID or 0]
+	if recipe then return itemID, recipe end
 end
 
 function Hemlock:GetInventory(item)
@@ -389,12 +401,8 @@ function Hemlock:AutoBuy()
 	if step == "buy" then
 		-- Nobody clicked, so nothing to say about what isn't sold here
 		local _, sold = self:GetPrice(data.missing)
-		self:Purchase(sold, true)
+		self:Purchase(sold, true, true)
 	end
-end
-
-function Hemlock:GetAutoBuyLimit()
-	return C_CurrencyInfo.GetCoinTextureString(self.db.options.autoBuyLimit)
 end
 
 -- Called when the mouse button goes down on the panel, and by the buttons of the question about the layout.
@@ -426,6 +434,7 @@ function Hemlock:VendorClosed()
 	StaticPopup_Hide("HEMLOCK_CONFIRMATION")
 	StaticPopup_Hide("HEMLOCK_AUTO_BUY")
 	StaticPopup_Hide("HEMLOCK_LAYOUT")
+	StaticPopup_Hide("HEMLOCK_HIDE")
 	self:HidePanel()
 	Crafting.Leave()
 end
@@ -660,30 +669,30 @@ function Hemlock:CanBuy(missing)
 end
 
 -- missing: { [itemID] = count }. buyOnly: don't open the Poisons window after it, because it is only powder or
--- because nobody clicked. The confirmation popup is not for those either
-function Hemlock:Purchase(missing, buyOnly)
+-- because nobody clicked. automatic: nobody clicked, so the limit decides if we ask, not "Confirmation Popup"
+function Hemlock:Purchase(missing, buyOnly, automatic)
 	self.nextPurchase = missing
 	WhenLoaded(missing, function()
 		-- The vendor closed, or there was another click in the meantime
 		if not self.atVendor or self.nextPurchase ~= missing then return end
 		self.nextPurchase = nil
-		self:PurchaseLoaded(missing, buyOnly)
+		self:PurchaseLoaded(missing, buyOnly, automatic)
 	end)
 end
 
-function Hemlock:PurchaseLoaded(missing, buyOnly)
+function Hemlock:PurchaseLoaded(missing, buyOnly, automatic)
 	-- A click while the question is still open replaces it, or both could buy the same
+	StaticPopup_Hide("HEMLOCK_CONFIRMATION")
 	StaticPopup_Hide("HEMLOCK_AUTO_BUY")
 	if not self:CanBuy(missing) then return end
 	local ask
-	if self.db.options.autoBuy then
-		-- The same rule for a click: the player lets us spend up to the limit anyway
+	if automatic then
 		ask = self:GetPrice(missing) > self.db.options.autoBuyLimit
 	else
 		ask = self.db.options.buyConfirmation and not buyOnly
 	end
 	if ask then
-		self:ConfirmPurchase(missing, buyOnly)
+		self:ConfirmPurchase(missing, automatic)
 	else
 		self:BuyMissing(missing, buyOnly)
 	end
@@ -736,7 +745,7 @@ StaticPopupDialogs["HEMLOCK_CONFIRMATION"] = {
 	hideOnEscape = true,
 }
 
--- While automatic buying is on: without "Always buy", because expensive purchases always ask
+-- For automatic buying above the limit: without "Always buy", because expensive purchases always ask
 StaticPopupDialogs["HEMLOCK_AUTO_BUY"] = {
 	text = "|cff55ff55Hemlock|r\n%s",
 	button1 = Hemlock:L("popup_buy"),
@@ -745,7 +754,7 @@ StaticPopupDialogs["HEMLOCK_AUTO_BUY"] = {
 	hasMoneyFrame = 1,
 	OnShow = StaticPopupDialogs["HEMLOCK_CONFIRMATION"].OnShow,
 	OnButton1 = function(_, data)
-		Hemlock:BuyMissing(data.missing, data.buyOnly)
+		Hemlock:BuyMissing(data.missing, true)
 	end,
 	OnButton2 = function() end,
 	timeout = 0,
@@ -754,20 +763,19 @@ StaticPopupDialogs["HEMLOCK_AUTO_BUY"] = {
 	showAlert = true,
 }
 
-function Hemlock:ConfirmPurchase(missing, buyOnly)
+function Hemlock:ConfirmPurchase(missing, automatic)
 	local lines = {}
 	for itemID, count in pairs(missing) do
 		tinsert(lines, Compat.ItemName(itemID) .. "|cffffd200 x " .. count .. "|r")
 	end
 	table.sort(lines)
 	local text = "\n" .. table.concat(lines, "\n")
-	local automatic = self.db.options.autoBuy
 	if automatic then
 		-- Why it asks, although the player turned on automatic buying
-		text = "\n" .. self:L("auto_buy_threshold", self:GetAutoBuyLimit()) .. "\n" .. text
+		text = "\n" .. self:L("auto_buy_threshold", C_CurrencyInfo.GetCoinTextureString(self.db.options.autoBuyLimit)) .. "\n" .. text
 	end
 	StaticPopup_Show(automatic and "HEMLOCK_AUTO_BUY" or "HEMLOCK_CONFIRMATION", text, nil,
-		{ missing = missing, buyOnly = buyOnly, price = (self:GetPrice(missing)) })
+		{ missing = missing, price = (self:GetPrice(missing)) })
 end
 
 --[[*** Which layout? ***
@@ -808,6 +816,23 @@ function Hemlock:AskLayout()
 	HemlockDBPC.layoutAsked = true
 	HemlockDBPC.tutorial = "amount"	-- the first tip, once the popup is closed
 	self:SkinPopup(popup)
+end
+
+-- "Hide" in the menu of a row. The options don't ask, a second click there shows it again
+StaticPopupDialogs["HEMLOCK_HIDE"] = {
+	text = "|cff55ff55Hemlock|r\n\n%s",
+	button1 = Hemlock:L("dont_include"),
+	button2 = CANCEL,
+	OnAccept = function(_, item)
+		Hemlock:SetExcluded(item, true)
+	end,
+	timeout = 0,
+	whileDead = true,
+	hideOnEscape = true,
+}
+
+function Hemlock:AskHide(item)
+	StaticPopup_Show("HEMLOCK_HIDE", self:L("exclude_question", item.name), nil, item)
 end
 
 -- Hemlock Forever is turned on too. We only say it: which one to turn off is up to the player

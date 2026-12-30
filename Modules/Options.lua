@@ -77,7 +77,7 @@ local function CreateIcon(row, index)
 	button:SetScript("OnLeave", function() GameTooltip:Hide() end)
 	button:SetScript("OnClick", function(self)
 		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
-		Hemlock:SetExcluded(self.item, not Hemlock:IsExcluded(self.item), true)
+		Hemlock:SetExcluded(self.item, not Hemlock:IsExcluded(self.item))
 	end)
 	return button
 end

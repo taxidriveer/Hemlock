@@ -82,6 +82,30 @@ local function StockColor(percent, stocked)
 	return from.r + (to.r - from.r) * position, from.g + (to.g - from.g) * position, from.b + (to.b - from.b) * position
 end
 
+-- The colors of the bars are too dark for something small: as bright as they can be
+local function BrightStockColor(percent, stocked)
+	local r, g, b = StockColor(percent, stocked)
+	local brightest = math.max(r, g, b)
+	return r / brightest, g / brightest, b / brightest
+end
+
+-- The metal border of the bars in the Skills window of the Classic versions, in three pieces like in the game's tooltips.
+-- ElvUI has its own
+local function AddBarBorder(bar)
+	local function AddPiece(left, right)
+		local piece = bar:CreateTexture(nil, "OVERLAY")
+		piece:SetTexture("Interface\\PaperDollInfoFrame\\UI-Character-Skills-BarBorder")
+		piece:SetTexCoord(left, right, 0.193548, 0.774193)
+		piece:SetSize(8, 19)
+		return piece
+	end
+	local left, right, middle = AddPiece(0.007843, 0.043137), AddPiece(0.043137, 0.007843), AddPiece(0.113726, 0.14902)
+	left:SetPoint("LEFT", -3, 0)
+	right:SetPoint("RIGHT", 3, 0)
+	middle:SetPoint("TOPLEFT", left, "TOPRIGHT")
+	middle:SetPoint("BOTTOMRIGHT", right, "BOTTOMLEFT")
+end
+
 local function CreateStockBar(parent)
 	-- Forever's own bar, the one from the Skills and Reputation windows
 	if ColoredProgressBarMixin then
@@ -105,7 +129,9 @@ local function CreateStockBar(parent)
 	local background = bar:CreateTexture(nil, "BACKGROUND")
 	background:SetAllPoints()
 	background:SetColorTexture(0, 0, 0, 0.6)
+	if not skin then AddBarBorder(bar) end
 	local label = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	label:SetDrawLayer("OVERLAY", 7)	-- above the border
 	label:SetPoint("CENTER")
 	function holder:Update(text, percent, stocked)
 		bar:SetStatusBarColor(StockColor(percent, stocked))
@@ -116,6 +142,11 @@ local function CreateStockBar(parent)
 end
 
 --[[*** Rows ***]]--
+
+-- The way from the side of a frame to just outside of the panel. offset: the one of the detailed mode
+local function OutsideOffset(offset)
+	return compact and COMPACT_OFFSET or offset
+end
 
 -- Next to the panel and going down from the top of the frame, where the right-click menu opens too
 -- offset: from the right side of the frame, so that all tooltips line up
@@ -145,8 +176,10 @@ end
 
 local function ShowTooltip(row)
 	local item = row.item
-	if not AnchorTooltip(row, compact and COMPACT_OFFSET or MENU_OFFSET) then return end
+	if not AnchorTooltip(row, OutsideOffset(MENU_OFFSET)) then return end
 	GameTooltip:SetText(Hemlock:GetLabel(item), 1, 1, 1)
+	local better = Hemlock:GetBetterLabel(item)
+	if better then GameTooltip:AddLine(Hemlock:L("better_rank", better), nil, nil, nil, true) end
 	local wanted = Hemlock:GetRequirement(item)
 	local missing = wanted - Hemlock:GetInventory(item)
 	-- Always a line for both buttons of the mouse. The left one buys, or says why it doesn't
@@ -235,7 +268,7 @@ end
 local function PlaceMenu(menu, frame, offset)
 	if not menu then return end
 	menu:ClearAllPoints()
-	menu:SetPoint("TOPLEFT", frame, "TOPRIGHT", compact and COMPACT_OFFSET or offset, 0)
+	menu:SetPoint("TOPLEFT", frame, "TOPRIGHT", OutsideOffset(offset), 0)
 end
 
 local function OpenMenu(row)
@@ -252,14 +285,18 @@ local function OpenMenu(row)
 			local ranks = root:CreateButton(Hemlock:L("menu_rank"))
 			local function IsPicked(rank) return (Hemlock:GetRank(item) or 0) == rank end
 			local function Pick(rank) Hemlock:SetRank(item, rank > 0 and rank or nil) end
-			ranks:CreateRadio(Hemlock:L("menu_rank_best"), IsPicked, Pick, 0)
+			-- The menu stays open: the slider shows the amount of the new rank
+			local function AddRank(text, rank)
+				ranks:CreateRadio(text, IsPicked, Pick, rank):SetResponse(MenuResponse.Refresh)
+			end
+			AddRank(Hemlock:L("menu_rank_best"), 0)
 			for _, choice in ipairs(Hemlock:GetRankChoices(item)) do
-				ranks:CreateRadio(choice.text, IsPicked, Pick, choice.rank)
+				AddRank(choice.text, choice.rank)
 			end
 		end
 
 		root:CreateDivider()
-		root:CreateButton(Hemlock:L("dont_include"), function() Hemlock:SetExcluded(item, true) end)
+		root:CreateButton(Hemlock:L("dont_include"), function() Hemlock:AskHide(item) end)
 	end)
 	PlaceMenu(menu, row, MENU_OFFSET)
 	if menu then ns.Tutorial.MenuOpened(menu) end
@@ -297,6 +334,30 @@ local function LayoutRow(row, index)
 	-- The compact mode lights up the icon instead of the whole row
 	row.hover:SetAlpha(compact and 0 or 1)
 	row.slot:UnlockHighlight()
+end
+
+-- A small dot in the corner of the icon: the player chose a lower rank, the tooltip says what the best one is.
+-- The orange of the amounts, with a black edge that gets softer outside, like the outline of the numbers.
+-- Only whole pixels, or they are not centered. In its own frame, so that it lies above the border of the icon,
+-- also the one of a skin
+local function CreateDot(slot)
+	local dot = CreateFrame("Frame", nil, slot)
+	dot:SetSize(12, 12)
+	dot:SetPoint("TOPLEFT", 3, -3)	-- inside the border of the icon, where the game marks better items in the bags
+	local function AddCircle(layer, inset, alpha, r, g, b)
+		local circle, mask = dot:CreateTexture(nil, layer), dot:CreateMaskTexture()
+		circle:SetPoint("TOPLEFT", inset, -inset)
+		circle:SetPoint("BOTTOMRIGHT", -inset, inset)
+		circle:SetTexture("Interface\\Buttons\\WHITE8X8")
+		circle:SetVertexColor(r, g, b, alpha)
+		mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+		mask:SetAllPoints(circle)
+		circle:AddMaskTexture(mask)
+	end
+	AddCircle("BACKGROUND", 0, 0.5, 0, 0, 0)
+	AddCircle("BORDER", 1, 1, 0, 0, 0)
+	AddCircle("ARTWORK", 2, 1, BrightStockColor(0.5))
+	return dot
 end
 
 local function CreateRow(parent)
@@ -342,6 +403,7 @@ local function CreateRow(parent)
 	count:SetPoint("BOTTOMRIGHT", -1, 2)
 	row.count = count
 	ApplySkin("Row", row)
+	row.dot = CreateDot(slot)
 
 	row:SetScript("OnEnter", function(self)
 		if compact then self.slot:LockHighlight() end
@@ -370,11 +432,8 @@ local function CreateRow(parent)
 	return row
 end
 
--- The colors of the bars are too dark for a text: as bright as they can be
 local function UpdateCount(count, text, percent, stocked)
-	local r, g, b = StockColor(percent, stocked)
-	local brightest = math.max(r, g, b)
-	count:SetTextColor(r / brightest, g / brightest, b / brightest)
+	count:SetTextColor(BrightStockColor(percent, stocked))
 	count:SetTextScale(1)
 	count:SetText(text)
 	-- "100/100" is wider than the icon
@@ -388,6 +447,7 @@ local function UpdateRow(row, item)
 	SetItemButtonTexture(row.slot, Hemlock:GetIcon(item))
 	SetItemButtonQuality(row.slot, Compat.ItemQuality(item.id), item.id)
 	row.name:SetText(Hemlock:GetLabel(item))
+	row.dot:SetShown(Hemlock:GetBetterLabel(item) ~= nil)
 
 	local wanted, have = Hemlock:GetRequirement(item), Hemlock:GetInventory(item)
 	-- Nothing asked for counts as stocked: full bar
@@ -645,7 +705,7 @@ local function CreatePanel()
 	restock:SetScript("OnClick", function()
 		PlaySound(SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON)
 		if panel.allHidden then
-			Hemlock:Reset()
+			Hemlock:ShowAll()
 		else
 			Hemlock:Restock(nil, true)
 		end
@@ -662,7 +722,7 @@ local function CreatePanel()
 	end)
 	restock:SetMotionScriptsWhileDisabled(true)
 	function restock:ShowTooltip()
-		if not AnchorTooltip(self, compact and COMPACT_OFFSET or BUTTON_OFFSET) then return end
+		if not AnchorTooltip(self, OutsideOffset(BUTTON_OFFSET)) then return end
 		GameTooltip:SetText(self.title, 1, 1, 1)
 		local text = Hemlock:L("restock_all_desc")
 		if panel.allHidden then
@@ -780,7 +840,7 @@ function Hemlock:UpdatePanel()
 	end
 
 	local first = not note and listed[1] and listed[1].isPoison and rows[1] or nil
-	ns.Tutorial.Update(panel, first, compact and COMPACT_OFFSET or MENU_OFFSET, restock, compact and COMPACT_OFFSET or BUTTON_OFFSET)
+	ns.Tutorial.Update(panel, first, OutsideOffset(MENU_OFFSET), restock, OutsideOffset(BUTTON_OFFSET))
 
 	if compact then
 		local height = shown * (COMPACT_ROW_HEIGHT + ROW_GAP) + 2 + BUTTON_HEIGHT + 2 * COMPACT_PADDING

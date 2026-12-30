@@ -6,7 +6,8 @@ if (select(2, UnitClass("player"))) ~= "ROGUE" then return end
 	"button"   after that, on the button at the bottom, about automatic buying
 	"Got it" or opening the menu that a tip is about goes on to the next one.
 	It starts with the question about the layout (AskLayout), or right away for players who answered it in an older
-	version (LoadSettings). HemlockDBPC.tutorial is the tip that is still to come, false after the last one. The game shows none of them to players who turned its tutorials off.
+	version (LoadSettings). HemlockDBPC.tutorial is the tip that is still to come, false after the last one.
+	The game shows none of them to players who turned its tutorials off.
 ]]--
 local _, ns = ...
 

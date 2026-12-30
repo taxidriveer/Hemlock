@@ -1,5 +1,23 @@
 # Hemlock changelog
 
+## 2.3 (2026-12-31)
+
+### New
+
+- Each rank of a poison has its own amount.
+- An orange dot shows when you choose a lower rank than your best one.
+
+### Changed
+
+- Hiding a poison asks for confirmation.
+- The automatic buying limit no longer applies to manual purchases.
+- Ready for WoW Forever 1.60.2.
+
+### Fixed
+
+- Flash Powder could be bought twice in a specific case.
+- Classic: the stock bars had no border.
+
 ## 2.2 (2026-12-30)
 
 ### New

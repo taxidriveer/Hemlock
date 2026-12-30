@@ -2,7 +2,7 @@ if (select(2, UnitClass("player"))) ~= "ROGUE" then return end
 
 --[[
 	Everything that differs between WoW Forever (1.60, modern engine), Classic Era (1.15) and Burning Crusade
-	Classic (2.5) lives here, so the rest of the addon never has to ask which client it is running on.
+	Classic (2.5) lives here. Only the panel asks for the version itself, where the two looks need other sizes or pictures.
 	Later versions are left out on purpose: rogues don't craft their poisons there.
 ]]--
 local _, ns = ...

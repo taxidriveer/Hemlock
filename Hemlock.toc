@@ -1,12 +1,22 @@
-## Interface: 11509, 16001, 20506
-## Version: 2.2
+## Interface: 11509, 16001, 16002, 20506
+## Version: 2.3
 ## Title: Hemlock
-## Notes: Minimalistic addon to automate poison buying and creation
+## Notes: Minimalistic addon to automate poison buying and crafting
+## Notes-deDE: Minimalistisches Addon, das Kauf und Herstellung von Giften automatisiert
+## Notes-frFR: Addon minimaliste qui automatise l'achat et la création des poisons
+## Notes-koKR: 독 구입과 제조를 자동화하는 간단한 애드온
+## Notes-zhCN: 自动购买和制作毒药的简约插件
+## Notes-zhTW: 自動購買和製作毒藥的簡約插件
 ## Author: Antiarc, Grome
 ## IconTexture: Interface\Icons\Trade_BrewPoison
 ## OptionalDeps: Masque
 ## SavedVariablesPerCharacter: HemlockDBPC
-## X-Category: Rogue
+## Category: Professions
+## Category-deDE: Berufe
+## Category-frFR: Métiers
+## Category-koKR: 전문 기술
+## Category-zhCN: 专业
+## Category-zhTW: 專業技能
 
 Modules\localization.lua
 Modules\Compat.lua
