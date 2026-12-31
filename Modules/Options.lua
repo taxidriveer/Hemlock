@@ -119,7 +119,12 @@ function Hemlock:RegisterLimit()
 	slider:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(value)
 		return C_CurrencyInfo.GetCoinTextureString(math.floor(value + 0.5))
 	end)
-	Settings.CreateSlider(category, setting, slider, self:L("option_autoBuyLimit_desc"))
+	local row = Settings.CreateSlider(category, setting, slider, self:L("option_autoBuyLimit_desc"))
+	-- Grey while automatic buying is off. Not with SetParentInitializer: the search of the options reads that, and then
+	-- the game blocks it. AddEvaluateStateCVar works for any setting despite its name
+	row:AddModifyPredicate(function() return options.autoBuy end)
+	row:AddEvaluateStateCVar(Variable("autoBuy"))
+	row:Indent()
 end
 
 function Hemlock:RegisterSettings()

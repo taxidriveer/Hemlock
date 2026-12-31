@@ -43,7 +43,7 @@ function Compat.KnowsSpell(ranks)
 	return false
 end
 
--- A perk of the Legacy Tree on Forever: no more reagents from vendors, for poisons or Vanish
+-- A talent of the Legacy Tree on Forever: no more reagents from vendors, for poisons or Vanish
 local REAGENT_ECONOMY = 1225503
 
 function Compat.HasReagentEconomy()
@@ -106,14 +106,16 @@ end
 --[[*** Crafting ***
 	Open()          opens the Poisons window. It is open for the game, but not visible
 	Reveal()        makes it visible again if it was hidden
-	Leave()         the vendor closed: don't leave a hidden window behind
+	Leave()         the vendor closed: don't leave a hidden window behind. It closes once the last cast is over
 	Recipes()       learned recipes of the open window, keyed by the item they make:
 	                { id = the game's own handle, made = items per craft, reagents = { [itemID] = count } }
-	                nil while the window is closed or still loading
+	                nil while the window is closed or still loading. Recipes(true): on Forever also those without
+	                reagents, which we skip: for Hemlock Broker
 	Lookup()        same as Recipes(), but asks the game directly, without any window. It may not
 	                know, then the result is empty
 	Craft(itemID, recipe, n)    starts crafting; on Forever this only works straight from a click
 	SkipProfession()    the open window is another profession: don't read its recipes again
+	Hemlock Broker, another addon, uses Open, Recipes, Craft, IsBusy and Leave: don't rename or remove them
 ]]--
 local Crafting = {}
 ns.Crafting = Crafting
@@ -184,8 +186,11 @@ end
 	The game only crafts while the Poisons window is open, but nobody has to see it. It is made transparent,
 	and kept off screen because a transparent window would still catch the mouse.
 	Whatever closes the window also makes it normal again, so it can never open invisible later.
-	Forever and the Classic versions have different windows, but this works the same for both
+	Forever and the Classic versions have different windows, but this works the same for both.
+	It is silent too: it has the same sounds as the vendor, who would seem to open and close twice. They are muted
+	only for that moment, so the window that a player opens can be heard. Muting is by file, the same in all versions
 ]]--
+local OPEN_SOUND, CLOSE_SOUND = 567507, 567433	-- uCharacterSheetOpen.ogg, uCharacterSheetClose.ogg
 local WINDOW = isModern and "ProfessionsFrame" or "TradeSkillFrame"
 local window	-- the game only loads it when it is needed for the first time
 local hideNext, hidden, hiddenSince = false, false, 0
@@ -231,6 +236,7 @@ end
 local function CancelHide()
 	if not hideNext then return end
 	hideNext = false
+	UnmuteSoundFile(OPEN_SOUND)
 	SetNeedsRoom(true)
 	PutBack()
 end
@@ -240,6 +246,7 @@ local function OnWindowShown()
 		hideNext = false
 		SetNeedsRoom(true)
 		SetHidden(true)
+		C_Timer.After(0, function() UnmuteSoundFile(OPEN_SOUND) end)	-- Forever plays it right after this
 	end
 end
 
@@ -264,6 +271,12 @@ local function LoadWindow()
 	end
 end
 
+local function CloseWindow()
+	MuteSoundFile(CLOSE_SOUND)
+	HideUIPanel(window)
+	UnmuteSoundFile(CLOSE_SOUND)
+end
+
 function Crafting.Reveal()
 	if not hidden then return end
 	SetHidden(false)
@@ -274,24 +287,31 @@ end
 -- The player opened a profession while ours is hidden. The game repeats the event while the
 -- window opens, those come right after we hid it
 watcher:HookScript("OnEvent", function(_, event)
-	if event == "PLAYER_REGEN_DISABLED" or (event == "TRADE_SKILL_SHOW" and hidden and GetTime() - hiddenSince > 1) then
+	if event == "PLAYER_REGEN_DISABLED" and hidden and not InCombatLockdown() and not Crafting.IsBusy() then
+		CloseWindow()	-- nothing is being made, and the fight only locks it a moment later
+	elseif event == "PLAYER_REGEN_DISABLED" or (event == "TRADE_SKILL_SHOW" and hidden and GetTime() - hiddenSince > 1) then
 		Crafting.Reveal()
 	end
 end)
 -- We can't keep it off screen during combat, and it must not catch clicks unseen
 watcher:RegisterEvent("PLAYER_REGEN_DISABLED")
 
+-- Closing it stops the crafting, so it waits unseen until no cast came for a second. Not with IsBusy: after an
+-- interrupted batch nobody knows if the game still counts it
+local function CloseWhenDone()
+	if not hidden or Hemlock.atVendor then return end	-- Escape closed it already, or the player is back
+	if InCombatLockdown() then
+		Crafting.Reveal()
+	elseif UnitCastingInfo("player") or GetTime() - math.max(craftedAt, castEndedAt) < 1 then
+		C_Timer.After(0.5, CloseWhenDone)
+	else
+		CloseWindow()
+	end
+end
+
 function Crafting.Leave()
 	CancelHide()
-	if not hidden then return end
-	C_Timer.After(0, function()
-		if not hidden then return end	-- Escape closes everything at once
-		if InCombatLockdown() or Crafting.IsBusy() then
-			Crafting.Reveal()	-- closing it could stop the crafting
-		else
-			HideUIPanel(window)
-		end
-	end)
+	if hidden then C_Timer.After(0, CloseWhenDone) end
 end
 
 -- Asks the game to open the window. Only works straight from the mouse
@@ -312,6 +332,7 @@ function Crafting.Open()
 	-- A window that is already open belongs to the player
 	if window and not window:IsShown() and not InCombatLockdown() then
 		hideNext = true
+		MuteSoundFile(OPEN_SOUND)
 		SetNeedsRoom(false)
 		MoveAway()
 		C_Timer.After(1, CancelHide)
@@ -328,7 +349,7 @@ if isModern then
 
 	local REAGENT_BASIC = Enum.CraftingReagentType.Basic
 
-	local function AddRecipe(recipes, recipeID)
+	local function AddRecipe(recipes, recipeID, withoutReagents)
 		local schematic = C_TradeSkillUI.GetRecipeSchematic(recipeID, false)
 		if not schematic or not schematic.outputItemID then return end
 		local reagents = {}
@@ -339,7 +360,7 @@ if isModern then
 			end
 		end
 		-- A recipe without reagents means that the game has not loaded it
-		if next(reagents) then
+		if next(reagents) or withoutReagents then
 			recipes[schematic.outputItemID] = {
 				id = recipeID,
 				made = math.max(1, schematic.quantityMin),
@@ -353,12 +374,12 @@ if isModern then
 		return info and info.learned
 	end
 
-	function Crafting.Recipes()
+	function Crafting.Recipes(withoutReagents)
 		if not windowOpen or not C_TradeSkillUI.IsTradeSkillReady() then return end
 		if skipped[GetProfession() or 0] then return end
 		local recipes = {}
 		for _, recipeID in ipairs(C_TradeSkillUI.GetAllRecipeIDs()) do
-			if IsLearned(recipeID) then AddRecipe(recipes, recipeID) end
+			if IsLearned(recipeID) then AddRecipe(recipes, recipeID, withoutReagents) end
 		end
 		return recipes
 	end

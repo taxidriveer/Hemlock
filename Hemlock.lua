@@ -53,6 +53,7 @@ local DEATHWEED = 5173
 --[[*** End Configuration ***]]--
 
 Hemlock = {}
+Hemlock.Crafting = Crafting	-- for Hemlock Broker, which crafts away from the vendor with the Reagent Economy talent
 
 -- Default value of each option
 local defaultOptions = {

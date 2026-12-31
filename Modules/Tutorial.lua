@@ -7,7 +7,8 @@ if (select(2, UnitClass("player"))) ~= "ROGUE" then return end
 	"Got it" or opening the menu that a tip is about goes on to the next one.
 	It starts with the question about the layout (AskLayout), or right away for players who answered it in an older
 	version (LoadSettings). HemlockDBPC.tutorial is the tip that is still to come, false after the last one.
-	The game shows none of them to players who turned its tutorials off.
+	They don't go through HelpTip:Show, where ElvUI closes every tip right away (its default on Forever). So we make
+	the box the way that function does, and no setting has to change.
 ]]--
 local _, ns = ...
 
@@ -43,8 +44,10 @@ local function HideTip()
 end
 
 local function ShowTip(tip, region, offset)
-	current = tip .. offset	-- before it shows: ElvUI turns the game's tutorials off by closing each tip right away
-	local shown = HelpTip:Show(parent, {
+	local frame = HelpTip.framePool:Acquire()
+	frame.width = HelpTip.width
+	frame:SetWidth(frame.width)
+	frame:Init(parent, {
 		text = Hemlock:L("tutorial_" .. tip),
 		buttonStyle = HelpTip.ButtonStyle.GotIt,
 		targetPoint = HelpTip.Point.RightEdgeCenter,
@@ -55,17 +58,15 @@ local function ShowTip(tip, region, offset)
 			Hemlock:UpdatePanel()
 		end,
 	}, region)
-	if shown then
-		GameTooltip:Hide()	-- it can be open already, in the same place
-	else
-		current = nil
-	end
+	frame:Show()
+	current = tip .. offset
+	GameTooltip:Hide()	-- it can be open already, in the same place
 end
 
 -- The panel changed. row: the first poison, nil when there is nothing to explain.
 -- The offsets go from each of them to just outside of the panel, they are different in the two layouts
 function Tutorial.Update(panel, row, rowOffset, button, buttonOffset)
-	if not HemlockDBPC.tutorial or not HelpTip then return end
+	if not HemlockDBPC.tutorial or not HelpTip or not HelpTip.framePool then return end
 	parent = panel
 	-- The panel can still change its size while the player tries the layouts
 	local tip = row and not menuOpen and not StaticPopup_Visible("HEMLOCK_LAYOUT") and GetNextTip()

@@ -1,4 +1,4 @@
-## Interface: 11509, 16001, 16002, 20506
+## Interface: 11509, 16001, 20506
 ## Version: 2.3
 ## Title: Hemlock
 ## Notes: Minimalistic addon to automate poison buying and crafting

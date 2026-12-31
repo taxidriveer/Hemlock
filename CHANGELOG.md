@@ -11,12 +11,15 @@
 
 - Hiding a poison asks for confirmation.
 - The automatic buying limit no longer applies to manual purchases.
-- Ready for WoW Forever 1.60.2.
+- No more window sound when you click a poison icon in Hemlock.
 
 ### Fixed
 
 - Flash Powder could be bought twice in a specific case.
+- The tooltip of a poison said "buy" when you already had the reagents.
+- The Poisons window could appear when leaving the vendor.
 - Classic: the stock bars had no border.
+- WoW Forever: the short tutorial did not show if ElvUI had disabled tutorials.
 
 ## 2.2 (2026-12-30)
 

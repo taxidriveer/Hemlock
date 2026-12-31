@@ -164,14 +164,33 @@ local function AnchorTooltip(frame, offset)
 end
 
 -- A line of a tooltip about a click. White: "Left-click:" and the number
-local function AddClickLine(key, count)
+local function GetClickLine(key, count)
 	local text = Hemlock:L(key, count)
 	-- The game picks the plural by the number right in front of it. With a color code in between we do it ourselves
 	text = text:gsub("|4(.-):(.-);", count == 1 and "%1" or "%2"):gsub("%d+", "|cffffffff%0|r")
 	local _, colon = text:find(":", 1, true)
 	if not colon then _, colon = text:find("：", 1, true) end	-- the Chinese one
 	if colon then text = "|cffffffff" .. text:sub(1, colon) .. "|r" .. text:sub(colon + 1) end
-	GameTooltip:AddLine(text, nil, nil, nil, true)
+	return text
+end
+
+-- Are all the reagents of this poison in the bags? Between two poisons of a batch it stays that way, see GetButtonStep
+local lastReady
+local function IsReady(item)
+	if Hemlock:GetNextStep(item) ~= "craft" and not (lastReady == item and ns.Crafting.IsBusy()) then return false end
+	lastReady = item
+	return true
+end
+
+-- What a left-click on this poison does: it chooses an amount, crafts, buys, or says why it does nothing.
+-- Hemlock Broker, another addon, shows the same line: don't rename it
+function Hemlock:GetClickText(item)
+	local wanted = self:GetRequirement(item)
+	local missing = wanted - self:GetInventory(item)
+	if wanted == 0 then return GetClickLine("clicktochoose") end
+	if missing <= 0 then return GetClickLine("clicktobuy_stocked") end
+	if not item.isPoison then return GetClickLine("clicktobuy_reagent", missing) end
+	return GetClickLine(IsReady(item) and "clicktocraft" or "clicktobuy", missing)
 end
 
 local function ShowTooltip(row)
@@ -180,17 +199,9 @@ local function ShowTooltip(row)
 	GameTooltip:SetText(Hemlock:GetLabel(item), 1, 1, 1)
 	local better = Hemlock:GetBetterLabel(item)
 	if better then GameTooltip:AddLine(Hemlock:L("better_rank", better), nil, nil, nil, true) end
-	local wanted = Hemlock:GetRequirement(item)
-	local missing = wanted - Hemlock:GetInventory(item)
-	-- Always a line for both buttons of the mouse. The left one buys, or says why it doesn't
-	if wanted == 0 then
-		AddClickLine("clicktochoose")
-	elseif missing > 0 then
-		AddClickLine(item.isPoison and "clicktobuy" or "clicktobuy_reagent", missing)
-	else
-		AddClickLine("clicktobuy_stocked")
-	end
-	AddClickLine("clicktoset")
+	-- Always a line for both buttons of the mouse
+	GameTooltip:AddLine(Hemlock:GetClickText(item), nil, nil, nil, true)
+	GameTooltip:AddLine(GetClickLine("clicktoset"), nil, nil, nil, true)
 	GameTooltip:Show()
 end
 
@@ -667,7 +678,7 @@ local function CreatePanel()
 	title:SetScript("OnEnter", function()
 		if not AnchorTooltip(title, TITLE_OFFSET) then return end
 		GameTooltip:SetText("Hemlock", 1, 1, 1)
-		AddClickLine("title_options")
+		GameTooltip:AddLine(GetClickLine("title_options"), nil, nil, nil, true)
 		GameTooltip:Show()
 	end)
 	title:SetScript("OnLeave", function() GameTooltip:Hide() end)
