@@ -1,5 +1,5 @@
 ## Interface: 11509, 16001, 20506
-## Version: 2.4
+## Version: 2.4.1
 ## Title: Hemlock
 ## Notes: Minimalistic addon to automate poison buying and crafting
 ## Notes-deDE: Minimalistisches Addon, das Kauf und Herstellung von Giften automatisiert

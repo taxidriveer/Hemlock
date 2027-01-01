@@ -31,6 +31,17 @@ local function CreateBackground(panel, options)
 	return background
 end
 
+-- It leaves the windows of other addons square. This gives ours the round corners that the player chose for the vendor.
+-- RoundCorners is not in its guide: if it is gone or changes one day, the corners are square again
+-- corners: 1 top left, 2 top right, 4 bottom left, 8 bottom right
+local function RoundCorners(background, corners)
+	local radius = EllesmereUIDB and tonumber(EllesmereUIDB.blizzWinCornerRadius) or 0
+	if radius <= 0 or not EllesmereUI.RoundCorners then return end
+	local textures = { background:GetRegions() }
+	for _, child in ipairs({ background:GetChildren() }) do tAppendAll(textures, { child:GetRegions() }) end
+	pcall(EllesmereUI.RoundCorners, background, radius, { textures = textures, roots = {}, corners = corners })
+end
+
 function Skin.Panel(panel)
 	api.FadeRegions(panel)
 	api.FadeNineSlice(panel.NineSlice)
@@ -38,6 +49,8 @@ function Skin.Panel(panel)
 	-- The panel shows the right one
 	panel.Window = CreateBackground(panel)
 	panel.Plate = CreateBackground(panel, { noTopBar = true })
+	RoundCorners(panel.Window, 1 + 2 + 4 + 8)
+	RoundCorners(panel.Plate, 2 + 8)	-- its left side touches the vendor
 	-- The line below the title, like the one of the vendor
 	local line = panel.Window:CreateTexture(nil, "ARTWORK")
 	line:SetColorTexture(1, 1, 1, 0.2)
@@ -58,12 +71,32 @@ function Skin.Panel(panel)
 	api.StateButtonLabel(restock)
 end
 
+-- A bit lighter than the line of its buttons, which is too faint around an icon. The white of the vendor's icons is too much
+-- where the icons are so close together. It is drawn on the edge of the icon, because there is no room next to it in the
+-- compact layout. The player can choose another style for the borders of the windows. That function is not in its guide
+-- either: without it, this stays a thin line
+local ICON_BORDER = { r = 0.25, g = 0.25, b = 0.25 }
+
+local function AddIconBorder(slot)
+	local border = CreateFrame("Frame", nil, slot)
+	border:SetAllPoints(slot.icon)
+	EllesmereUI.PP.CreateBorder(border, ICON_BORDER.r, ICON_BORDER.g, ICON_BORDER.b, 1, 1, "OVERLAY", 7)
+	local style, draw = EllesmereUIDB and EllesmereUIDB.blizzWinBorderTexture, EllesmereUI._applyBlizzardConfiguredBorder
+	if style and draw then pcall(draw, border, "blizzWin", 1, ICON_BORDER, 1, nil, style:find("^pixels") ~= nil) end
+end
+
 function Skin.Row(row)
-	if api.ItemButton then
-		api.ItemButton(row.slot)
-	else
-		api.SquareIcon(row.slot.icon, row.slot, true)	-- an older EllesmereUI
-	end
+	local slot = row.slot
+	slot:GetNormalTexture():SetAlpha(0)
+	slot.IconBorder:SetAlpha(0)
+	api.SquareIcon(slot.icon)
+	AddIconBorder(slot)
+	-- The same stripes as the vendor's list, without a gap between them
+	local stripe = row:CreateTexture(nil, "BACKGROUND")
+	stripe:SetColorTexture(1, 1, 1, 0.03)
+	stripe:SetPoint("TOPLEFT", 0, 1)
+	stripe:SetPoint("BOTTOMRIGHT", 0, -1)
+	row.stripe = stripe
 	api.Font(row.name, 1, 1, 1)
 	row.count:ClearAllPoints()
 	row.count:SetPoint("BOTTOM", 1, 2)

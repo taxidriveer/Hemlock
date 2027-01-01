@@ -1,5 +1,12 @@
 # Hemlock changelog
 
+## 2.4.1
+
+### Changed
+
+- Minor visual improvements to both the compact and detailed layouts.
+- EllesmereUI: both layouts now match its style better.
+
 ## 2.4 (2027-01-01)
 
 ### New
@@ -9,7 +16,7 @@
 ### Fixed
 
 - WoW Forever: closing the vendor with Escape could take two presses.
-- Buying for one poison did not leave enough vials for another one.
+- Buying for another poison while one was being crafted could leave you a few vials short.
 
 ## 2.3 (2026-12-31)
 

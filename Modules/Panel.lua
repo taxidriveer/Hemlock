@@ -13,11 +13,12 @@ local NAME_MARGIN = 81	-- everything on a row that is not the name: borders, ico
 local ROW_HEIGHT = 44
 local ROW_GAP = 2
 local BUTTON_HEIGHT = 22
-local INSET_TOP, INSET_BOTTOM = 26, 30
-local INSET_PADDING = 6
+local INSET_TOP, INSET_BOTTOM = 24, 30	-- right below the line of the title
+local INSET_PADDING, INSET_PADDING_BOTTOM = 6, 4	-- looks the same, the metal is thicker at the top
 local INSET_LEFT = 10	-- the metal is thicker on that side
 local NOTE_MARGIN = 10	-- above and below the text that replaces the poisons
-local MENU_OFFSET = 14	-- from the right side of a row to just outside of the panel
+local ROW_RIGHT = 1	-- the room at the right. Left it is 4, but the gold ring around the icon takes 3 of it
+local MENU_OFFSET = 11	-- from the right side of a row to just outside of the panel
 local BUTTON_OFFSET = 10	-- the same place, from the button at the bottom
 local COMPACT_OFFSET = 8	-- the same place, for both in the compact mode
 local TITLE_OFFSET = 28	-- the same place, from the title
@@ -26,7 +27,10 @@ local GAP = 8	-- between the vendor window and the panel
 
 -- Compact mode: a column of icons and the button, attached to the vendor window.
 -- From left to right: some room, the icon (37), some room, the metal border. That one is thinner on Classic
-local COMPACT_BORDER, COMPACT_PADDING = Compat.isModern and 6 or 2, 2
+local COMPACT_BORDER, COMPACT_PADDING = Compat.isModern and 6 or 2, 4
+local ICON_SHIFT = Compat.isModern and 0 or 1	-- Classic: the border of an icon is wider at the left
+-- The picture of the game's button has an empty rim: bigger by that at the sides and below, and closer to the last icon
+local BUTTON_RIM, BUTTON_ROOM = 1, -1
 local COMPACT_ROW_HEIGHT = 37	-- the icon
 local COMPACT_TOP = Compat.isModern and 30 or 24	-- the metal lies just below the title bar of the vendor
 local ICON_BUY = "coin-gold"	-- atlas
@@ -65,6 +69,8 @@ end
 	a table to ns.skins. The panel doesn't know which one it has:
 	IsActive()	is that addon there, and turned on for this? Asked once, at the first vendor: then they are all ready
 	Panel(panel), Row(row), Slider(slider), Popup(popup)	change the look. Each of them can be left out
+	row.stripe	made by Row, shown for every second row of the detailed layout
+	row.box	the parts of a box around each row, filled by Row, only shown in the detailed layout
 	compactTop	how much lower than the vendor the compact layout starts
 	barRoom	room at the sides of Forever's stock bars, when theirs have none
 	panel.Window, panel.Plate	backgrounds made by Panel, shown only in the detailed / only in the compact layout ]]
@@ -350,14 +356,41 @@ local function LayoutRow(row, index)
 	local y = -((compact and COMPACT_PADDING or INSET_PADDING) + (index - 1) * (height + ROW_GAP))
 	row:SetHeight(height)
 	local compactLeft = COMPACT_PADDING - 4	-- the icon is 4 further
-	row:SetPoint("TOPLEFT", compact and compactLeft or 4, y)
-	row:SetPoint("TOPRIGHT", compact and -(COMPACT_BORDER + compactLeft) or -4, y)
+	row:SetPoint("TOPLEFT", compact and compactLeft + ICON_SHIFT or 4, y)
+	row:SetPoint("TOPRIGHT", compact and -(COMPACT_BORDER + compactLeft) or -ROW_RIGHT, y)
 	row.name:SetShown(not compact)
 	row.bar:SetShown(not compact)
 	row.count:SetShown(compact)
 	-- The compact mode lights up the icon instead of the whole row
 	row.hover:SetAlpha(compact and 0 or 1)
 	row.slot:UnlockHighlight()
+	if row.stripe then row.stripe:SetShown(not compact and index % 2 == 0) end
+	for _, part in ipairs(row.box) do part:SetShown(not compact) end
+end
+
+-- The box next to the icon, like the one behind the names of the vendor's items. That picture is made for a shorter box:
+-- its two ends keep their width, only the middle gets longer
+local BOX_LEFT, BOX_END = 46, 12
+local BOX_COORDS = { 0, BOX_END / 128, 101 / 128, 113 / 128 }	-- the ends of its parts. The rest of the picture is empty
+local BOX_BOTTOM = 51 / 78
+
+local function AddBox(row, layer, brightness, blendMode)
+	local box = {}
+	for i = 1, 3 do
+		local part = row:CreateTexture(nil, layer)
+		part:SetTexture("Interface\\MerchantFrame\\UI-Merchant-LabelSlots")
+		part:SetTexCoord(BOX_COORDS[i], BOX_COORDS[i + 1], 0, BOX_BOTTOM)
+		part:SetVertexColor(brightness, brightness, brightness)
+		part:SetBlendMode(blendMode)
+		box[i] = part
+		tinsert(row.box, part)
+	end
+	box[1]:SetPoint("TOPLEFT", BOX_LEFT, 0)
+	box[1]:SetPoint("BOTTOMRIGHT", row, "BOTTOMLEFT", BOX_LEFT + BOX_END, 0)
+	box[2]:SetPoint("TOPLEFT", BOX_LEFT + BOX_END, 0)
+	box[2]:SetPoint("BOTTOMRIGHT", -BOX_END, 0)
+	box[3]:SetPoint("TOPLEFT", row, "TOPRIGHT", -BOX_END, 0)
+	box[3]:SetPoint("BOTTOMRIGHT")
 end
 
 -- A small dot in the corner of the icon: the player chose a lower rank, the tooltip says what the best one is.
@@ -426,6 +459,13 @@ local function CreateRow(parent)
 	count:SetDrawLayer("OVERLAY", 7)
 	count:SetPoint("BOTTOMRIGHT", -1, 2)
 	row.count = count
+	row.box = {}
+	if not skin then
+		AddBox(row, "BACKGROUND", 0.5, "BLEND")	-- as dark as the vendor's
+		-- Only the box lights up, with its own picture: so the light has the same round corners
+		AddBox(row, "HIGHLIGHT", 0.75, "ADD")
+		hover:Hide()
+	end
 	ApplySkin("Row", row)
 	row.dot = CreateDot(slot)
 
@@ -576,12 +616,16 @@ local function CreateArt()
 	rightEdge:SetPoint("TOPRIGHT", topCorner, "BOTTOMRIGHT", shift, 0)
 	rightEdge:SetPoint("BOTTOMRIGHT", bottomCorner, "TOPRIGHT", shift, 0)
 	-- Up to the middle of the metal
-	local stone = art:CreateTexture(nil, "BACKGROUND")
+	local stone = art:CreateTexture(nil, "BACKGROUND", nil, -8)
 	stone:SetTexture("Interface\\FrameGeneral\\UI-Background-Rock", "REPEAT", "REPEAT")
 	stone:SetHorizTile(true)
 	stone:SetVertTile(true)
 	stone:SetPoint("TOPLEFT", panel, -METAL_HIDDEN, COMPACT_BORDER / 2)
 	stone:SetPoint("BOTTOMRIGHT", panel, -COMPACT_BORDER / 2, -COMPACT_BORDER / 2)
+	-- Inside the metal: dark with a fine edge, like behind the rows of the detailed layout
+	local inset = CreateFrame("Frame", nil, art, "InsetFrameTemplate")
+	inset:SetPoint("TOPLEFT", panel)
+	inset:SetPoint("BOTTOMRIGHT", panel, -COMPACT_BORDER, 0)
 
 	function art:Update(height)
 		self:SetFrameStrata(MerchantFrame:GetFrameStrata())
@@ -628,8 +672,9 @@ local function SetCompact(enabled)
 	restock:ClearAllPoints()
 	if compact then
 		inset:SetAllPoints()
-		restock:SetPoint("BOTTOMLEFT", COMPACT_PADDING, COMPACT_PADDING)
-		restock:SetPoint("BOTTOMRIGHT", -(COMPACT_BORDER + COMPACT_PADDING), COMPACT_PADDING)
+		local room = COMPACT_PADDING - BUTTON_RIM
+		restock:SetPoint("BOTTOMLEFT", room, room)
+		restock:SetPoint("BOTTOMRIGHT", -(COMPACT_BORDER + room), room)
 		-- A skin: the two borders on top of each other. Otherwise it depends on the metal, see CreateArt
 		if skin then panel:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", -1, -(skin.compactTop or 0)) end
 	else
@@ -675,7 +720,9 @@ local function CreatePanel()
 	skin = FindSkin()
 	if skin then
 		-- Its borders are thin lines, and it has its own look for the icons
-		COMPACT_BORDER, COMPACT_PADDING, INSET_LEFT = 0, 4, 6
+		COMPACT_BORDER, INSET_LEFT, BUTTON_RIM, BUTTON_ROOM = 0, 6, 0, 2
+		ROW_RIGHT, MENU_OFFSET, ICON_SHIFT = 4, 14, 0	-- no ring
+		INSET_TOP, INSET_PADDING_BOTTOM = 26, INSET_PADDING
 		masque = nil
 	end
 	panel = CreateFrame("Frame", "HemlockFrame", MerchantFrame, "DefaultPanelTemplate")
@@ -871,7 +918,7 @@ function Hemlock:UpdatePanel()
 	ns.Tutorial.Update(panel, first, OutsideOffset(MENU_OFFSET), restock, OutsideOffset(BUTTON_OFFSET))
 
 	if compact then
-		local height = shown * (COMPACT_ROW_HEIGHT + ROW_GAP) + 2 + BUTTON_HEIGHT + 2 * COMPACT_PADDING
+		local height = shown * (COMPACT_ROW_HEIGHT + ROW_GAP) + BUTTON_ROOM + BUTTON_HEIGHT + 2 * COMPACT_PADDING
 		panel:SetHeight(height)
 		if panel.Art then panel.Art:Update(height) end
 		panel.Note:Hide()
@@ -884,5 +931,5 @@ function Hemlock:UpdatePanel()
 		panel.Note:SetPoint("TOP", 0, -(INSET_PADDING + content + NOTE_MARGIN))
 		content = content + panel.Note:GetStringHeight() + NOTE_MARGIN * 2
 	end
-	panel:SetHeight(INSET_TOP + INSET_BOTTOM + INSET_PADDING * 2 + content)
+	panel:SetHeight(INSET_TOP + INSET_BOTTOM + INSET_PADDING + INSET_PADDING_BOTTOM + content)
 end

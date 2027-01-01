@@ -36,6 +36,10 @@ function Skin.Row(row)
 	slot.icon:SetInside(slot, 1, 1)
 	skins:HandleItemButtonCrop(slot)
 	skins:HandleIconBorder(slot.IconBorder)
+	row:CreateBackdrop("Transparent")
+	row.backdrop:ClearAllPoints()
+	row.backdrop:SetAllPoints()
+	row.box[1] = row.backdrop
 	-- In the middle: its font is wider, and would cover the border on the left
 	row.count:ClearAllPoints()
 	row.count:SetPoint("BOTTOM", 1, 2)
