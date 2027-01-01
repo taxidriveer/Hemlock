@@ -17,7 +17,7 @@ You can switch between them in the game options, under AddOns.
 
 ## Works with
 
-Masque, ElvUI, EllesmereUI and FlareUI.
+Compatible with Masque, ElvUI, EllesmereUI and FlareUI.
 
 ## Supported games
 
