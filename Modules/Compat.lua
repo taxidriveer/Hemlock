@@ -205,17 +205,28 @@ local function SetNeedsRoom(needsRoom)
 	end
 end
 
-local place		-- where the window was before
+local place, clamped	-- where the window was before, and if it had to stay on the screen
+local moving = false
 local function MoveAway()
-	if window:GetNumPoints() > 0 then place = place or { window:GetPoint(1) } end
+	moving = true
+	window:SetClampedToScreen(false)
 	window:ClearAllPoints()
 	window:SetPoint("TOPRIGHT", UIParent, "TOPLEFT", -50, 0)
+	moving = false
+end
+
+-- Addons that let the player move windows (FlareUI...) put it back on the screen when it opens. Unseen, it would lie
+-- over the vendor and our panel and catch the clicks
+local function StayAway()
+	if (hideNext or hidden) and not moving and not InCombatLockdown() then MoveAway() end
 end
 
 -- The game does this by itself when the window opens again, but another addon may remember the position
 -- until then. Without a place it gets the usual one of a first window
 local function PutBack()
 	if InCombatLockdown() then return end
+	window:SetClampedToScreen(clamped or false)
+	clamped = nil
 	window:ClearAllPoints()
 	if place then
 		window:SetPoint(unpack(place))
@@ -259,13 +270,23 @@ if isModern then
 	EventRegistry:RegisterCallback("ProfessionsFrame.Hide", OnWindowHidden, Crafting)
 end
 
+-- On Forever, Escape closes this window first and the others only with the next press. Nobody sees ours,
+-- so the vendor closes together with it. It was normal again just now, in the same moment
+local function CloseVendor()
+	if Hemlock.atVendor and not hidden and hiddenSince == GetTime() then CloseMerchant() end
+end
+
 local function LoadWindow()
 	if window then return end
 	if not _G[WINDOW] then
 		(isModern and ProfessionsFrame_LoadUI or TradeSkillFrame_LoadUI)()
 	end
 	window = _G[WINDOW]
-	if window and not isModern then
+	if not window then return end
+	hooksecurefunc(window, "SetPoint", StayAway)
+	hooksecurefunc(window, "SetClampedToScreen", StayAway)
+	if window.CheckConfirmClose then hooksecurefunc(window, "CheckConfirmClose", CloseVendor) end
+	if not isModern then
 		window:HookScript("OnShow", OnWindowShown)
 		window:HookScript("OnHide", OnWindowHidden)
 	end
@@ -334,6 +355,8 @@ function Crafting.Open()
 		hideNext = true
 		MuteSoundFile(OPEN_SOUND)
 		SetNeedsRoom(false)
+		if not place and window:GetNumPoints() > 0 then place = { window:GetPoint(1) } end
+		if clamped == nil then clamped = window:IsClampedToScreen() end
 		MoveAway()
 		C_Timer.After(1, CancelHide)
 	end

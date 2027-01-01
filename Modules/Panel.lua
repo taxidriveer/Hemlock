@@ -48,7 +48,7 @@ local MAX_AMOUNT, AMOUNT_STEP = 100, 5
 
 local panel
 local rows = {}
-local skin	-- the look of ElvUI, only for players who have it. See ElvUI.lua
+local skin	-- the look of another addon, only for players who have one, see FindSkin
 local compact = false	-- how the panel looks right now, see SetCompact
 
 -- Masque can change the look of the icons. Only used when the player has it, see RegisterMasque
@@ -61,9 +61,22 @@ function Hemlock:RegisterMasque()
 	masque:RegisterCallback(function() Hemlock:UpdatePanel() end, "Disabled")
 end
 
--- ElvUI changes often: if something is missing there, the player sees the error but Hemlock still works
+--[[ The looks of other addons, each in a file of its own: ElvUI.lua, EllesmereUI.lua. To add one, make a file that adds
+	a table to ns.skins. The panel doesn't know which one it has:
+	IsActive()	is that addon there, and turned on for this? Asked once, at the first vendor: then they are all ready
+	Panel(panel), Row(row), Slider(slider), Popup(popup)	change the look. Each of them can be left out
+	compactTop	how much lower than the vendor the compact layout starts
+	barRoom	room at the sides of Forever's stock bars, when theirs have none
+	panel.Window, panel.Plate	backgrounds made by Panel, shown only in the detailed / only in the compact layout ]]
+local function FindSkin()
+	for _, candidate in ipairs(ns.skins) do
+		if candidate.IsActive() then return candidate end
+	end
+end
+
+-- They change often: if something is missing there, the player sees the error but Hemlock still works
 local function ApplySkin(part, frame)
-	if skin then xpcall(skin[part], geterrorhandler(), frame) end
+	if skin and skin[part] then xpcall(skin[part], geterrorhandler(), frame) end
 end
 
 function Hemlock:SkinPopup(popup)
@@ -90,7 +103,7 @@ local function BrightStockColor(percent, stocked)
 end
 
 -- The metal border of the bars in the Skills window of the Classic versions, in three pieces like in the game's tooltips.
--- ElvUI has its own
+-- A skin has its own
 local function AddBarBorder(bar)
 	local function AddPiece(left, right)
 		local piece = bar:CreateTexture(nil, "OVERLAY")
@@ -402,8 +415,8 @@ local function CreateRow(parent)
 
 	local bar = CreateStockBar(row)
 	bar:SetHeight(29)
-	-- The game's bar on Forever has some room inside, the one of ElvUI doesn't
-	local room = skin and not bar.statusBar and 7 or 0
+	-- The game's bar on Forever has some room inside
+	local room = skin and not bar.statusBar and skin.barRoom or 0
 	bar:SetPoint("LEFT", slot, "RIGHT", 4 + room, -8)
 	bar:SetPoint("RIGHT", -2 - room, -8)
 	row.bar = bar
@@ -609,14 +622,16 @@ local function SetCompact(enabled)
 		if inset[part] then inset[part]:SetShown(not compact) end
 	end
 	if panel.Art then panel.Art:SetShown(compact) end
+	if panel.Window then panel.Window:SetShown(not compact) end
+	if panel.Plate then panel.Plate:SetShown(compact) end
 	inset:ClearAllPoints()
 	restock:ClearAllPoints()
 	if compact then
 		inset:SetAllPoints()
 		restock:SetPoint("BOTTOMLEFT", COMPACT_PADDING, COMPACT_PADDING)
 		restock:SetPoint("BOTTOMRIGHT", -(COMPACT_BORDER + COMPACT_PADDING), COMPACT_PADDING)
-		-- ElvUI: the two borders on top of each other. Otherwise it depends on the metal, see CreateArt
-		if skin then panel:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", -1, 0) end
+		-- A skin: the two borders on top of each other. Otherwise it depends on the metal, see CreateArt
+		if skin then panel:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", -1, -(skin.compactTop or 0)) end
 	else
 		panel:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", GAP, 0)
 		inset:SetPoint("TOPLEFT", INSET_LEFT, -INSET_TOP)
@@ -657,7 +672,7 @@ local function CloseTitleBar()
 end
 
 local function CreatePanel()
-	skin = ns.GetSkin()
+	skin = FindSkin()
 	if skin then
 		-- Its borders are thin lines, and it has its own look for the icons
 		COMPACT_BORDER, COMPACT_PADDING, INSET_LEFT = 0, 4, 6
@@ -665,6 +680,8 @@ local function CreatePanel()
 	end
 	panel = CreateFrame("Frame", "HemlockFrame", MerchantFrame, "DefaultPanelTemplate")
 	panel:SetWidth(MIN_WIDTH)
+	-- Next to thin lines one pixel more on one side can be seen
+	if skin then COMPACT_PADDING = PixelUtil.GetNearestPixelSize(COMPACT_PADDING, panel:GetEffectiveScale()) end
 	-- Stay clickable when the Poisons window ends up underneath
 	panel:SetFrameStrata("HIGH")
 	panel:EnableMouse(true)

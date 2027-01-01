@@ -7,17 +7,17 @@ if (select(2, UnitClass("player"))) ~= "ROGUE" then return end
 ]]--
 local _, ns = ...
 
-local Skin = {}
+local Skin = { barRoom = 7 }	-- its bars have no room at the sides, the ones of the game do
+tinsert(ns.skins, Skin)	-- see Panel.lua
 local skins	-- the part of ElvUI that changes the look of windows
 
--- Only when ElvUI changes the vendor window too, otherwise the two would not match.
--- Not before the first vendor: ElvUI needs to be ready
-function ns.GetSkin()
+-- Only when ElvUI changes the vendor window too, otherwise the two would not match
+function Skin.IsActive()
 	local elvUI = ElvUI and ElvUI[1]
 	local enabled = elvUI and elvUI.private and elvUI.private.skins and elvUI.private.skins.blizzard
-	if not (enabled and enabled.enable and enabled.merchant) then return end
+	if not (enabled and enabled.enable and enabled.merchant) then return false end
 	skins = elvUI:GetModule("Skins")
-	return Skin
+	return true
 end
 
 function Skin.Panel(panel)

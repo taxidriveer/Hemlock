@@ -1,5 +1,16 @@
 # Hemlock changelog
 
+## 2.4 (2027-01-01)
+
+### New
+
+- WoW Forever: support for EllesmereUI and FlareUI.
+
+### Fixed
+
+- WoW Forever: closing the vendor with Escape could take two presses.
+- Buying for one poison did not leave enough vials for another one.
+
 ## 2.3 (2026-12-31)
 
 ### New

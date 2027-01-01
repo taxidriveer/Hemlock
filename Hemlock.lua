@@ -65,6 +65,7 @@ local defaultOptions = {
 	chatMessages = true,
 }
 ns.defaultOptions = defaultOptions
+ns.skins = {}	-- the looks of other addons add themselves here, see Panel.lua
 
 --[[*** Items ***
 	One entry per row of the panel. The settings are saved under the item's name,
@@ -501,6 +502,33 @@ function Hemlock:IsAnythingShort(poisonsOnly)
 	return false
 end
 
+-- Are the reagents for this many crafts in the bags? claimed: what is there, but for another poison
+local function HasReagents(recipe, crafts, claimed)
+	for reagentID, count in pairs(recipe.reagents) do
+		if Compat.ItemCount(reagentID) - (claimed[reagentID] or 0) < count * crafts then return false end
+	end
+	return true
+end
+
+-- What the other poisons are going to use: they have all their reagents, because their batch is running or because
+-- the player bought for them first. Most poisons share the same vials. { [itemID] = count }
+local function GetClaimedReagents(only)
+	local claimed = {}
+	for _, item in ipairs(items) do
+		if item.isPoison and item ~= only and Hemlock:IsListed(item) then
+			local lacking = Hemlock:GetRequirement(item) - Hemlock:GetInventory(item)
+			local _, recipe = Hemlock:GetRecipe(item)
+			local crafts = recipe and math.ceil(lacking / recipe.made) or 0
+			if crafts > 0 and HasReagents(recipe, crafts, claimed) then
+				for reagentID, count in pairs(recipe.reagents) do
+					claimed[reagentID] = (claimed[reagentID] or 0) + count * crafts
+				end
+			end
+		end
+	end
+	return claimed
+end
+
 --[[ What a click does next, for one row or for all of them (the button at the bottom).
 	The text of the button uses this too, so it always agrees with the click
 	"buy"      something is missing and sold here: missing
@@ -533,9 +561,11 @@ function Hemlock:GetNextStep(only)
 		end
 	end
 
+	-- For all rows, needed already has everything. Away from the vendor there is nothing to buy instead
+	local claimed = self.atVendor and only and only.isPoison and GetClaimedReagents(only) or {}
 	local missing = {}
 	for itemID, count in pairs(needed) do
-		local toBuy = count - Compat.ItemCount(itemID)
+		local toBuy = count + (claimed[itemID] or 0) - Compat.ItemCount(itemID)
 		if toBuy > 0 then missing[itemID] = toBuy end
 	end
 	local _, sold = self:GetPrice(missing)
@@ -543,11 +573,7 @@ function Hemlock:GetNextStep(only)
 
 	-- What is still missing isn't sold here: craft the poisons that don't need it
 	for _, craft in ipairs(toCraft) do
-		local ready = true
-		for reagentID, count in pairs(craft.recipe.reagents) do
-			if Compat.ItemCount(reagentID) < count * craft.crafts then ready = false end
-		end
-		if ready then return "craft", craft end
+		if HasReagents(craft.recipe, craft.crafts, {}) then return "craft", craft end
 	end
 	if next(missing) then return "unsold", { missing = missing } end
 	if unknown then return "unknown", { item = unknown } end
